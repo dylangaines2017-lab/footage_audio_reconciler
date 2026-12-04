@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Footage Reconciler</title>
+<style>
+  :root {
+    --bg: #f6f6f4; --panel: #fff; --ink: #1d1d1f; --muted: #6e6e73; --line: #e3e3e0;
+    --accent: #2f6fde; --accent-ink: #fff; --good: #1f8f4e; --warn: #b7791f; --bad: #c0392b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161618; --panel: #1f1f22; --ink: #ececee; --muted: #9a9aa0; --line: #333338;
+            --accent: #5b8ff0; --good: #4cc47e; --warn: #e0a84a; --bad: #ef6b5b; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+         background: var(--bg); color: var(--ink); }
+  main { max-width: 980px; margin: 0 auto; padding: 32px 24px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+           padding: 18px 20px; margin-bottom: 16px; }
+  .panel h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em;
+              color: var(--muted); margin: 0 0 12px; }
+  .row { display: grid; grid-template-columns: 110px 1fr auto; gap: 10px; align-items: center;
+         margin-bottom: 10px; }
+  label { font-weight: 600; }
+  input[type=text] { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px;
+                     background: transparent; color: var(--ink); font: inherit; }
+  button { font: inherit; padding: 8px 14px; border-radius: 6px; border: 1px solid var(--line);
+           background: var(--panel); color: var(--ink); cursor: pointer; }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent);
+                   font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  details { margin: 6px 0 14px; color: var(--muted); }
+  details .opts { display: flex; gap: 22px; flex-wrap: wrap; padding-top: 10px; color: var(--ink); }
+  details input[type=number] { width: 70px; padding: 4px 6px; border: 1px solid var(--line);
+                               border-radius: 4px; background: transparent; color: var(--ink); }
+  .bar { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; margin: 10px 0 6px; }
+  .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  .msg { color: var(--muted); font-size: 13px; min-height: 1.4em; }
+  .err { color: var(--bad); font-weight: 600; }
+  .summary { display: flex; gap: 28px; margin-bottom: 12px; }
+  .summary b { font-size: 22px; display: block; font-variant-numeric: tabular-nums; }
+  .summary span { color: var(--muted); font-size: 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; }
+  td.num { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+  th.num { text-align: right; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; }
+  .hi { background: color-mix(in srgb, var(--good) 18%, transparent); color: var(--good); }
+  .mid { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
+  .file { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; word-break: break-all; }
+  .reason { color: var(--muted); font-size: 12px; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .hidden { display: none; }
+  .done { color: var(--good); font-weight: 600; }
+  .opts-inline { display: flex; gap: 22px; flex-wrap: wrap; margin: 4px 0 14px; }
+  .tracker { margin-top: 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 8px; }
+  .tracker-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+  .tracker-head b { font-size: 15px; }
+  .tracker-pct { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .bar.big { height: 12px; border-radius: 6px; }
+  .bar.big > div { border-radius: 6px; }
+  .tracker.complete .bar > div { background: var(--good); }
+  .tracker.failed .bar > div { background: var(--bad); }
+  .tracker-stats { display: flex; flex-wrap: wrap; gap: 6px 22px; font-size: 13px;
+                   font-variant-numeric: tabular-nums; }
+  .tracker-stats span { color: var(--muted); }
+  .tracker-stats b { color: var(--ink); font-weight: 600; }
+  .tracker-current { margin-top: 6px; color: var(--muted); white-space: nowrap; overflow: hidden;
+                     text-overflow: ellipsis; }
+  .steps { display: flex; gap: 6px; margin: 10px 0 2px; font-size: 12px; }
+  .step { padding: 2px 10px; border-radius: 10px; border: 1px solid var(--line); color: var(--muted); }
+  .step.active { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .step.done { border-color: transparent; background: color-mix(in srgb, var(--good) 18%, transparent);
+               color: var(--good); }
+  .done-box { margin-top: 12px; }
+  .note { color: var(--muted); font-size: 12px; margin-top: 8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Footage Reconciler</h1>
+  <p class="sub">Pairs each video clip with its external audio by matching the camera's scratch audio
+    against your recordings. Your original files are only read and copied, never changed.</p>
+
+  <section class="panel">
+    <h2>1 · Sources</h2>
+    <div class="row"><label for="video">Video folder</label>
+      <input id="video" type="text" placeholder="/Volumes/CARD/DCIM">
+      <button data-pick="video">Browse…</button></div>
+    <div class="row"><label for="audio">Audio folder</label>
+      <input id="audio" type="text" placeholder="/Volumes/ZOOM/STEREO">
+      <button data-pick="audio">Browse…</button></div>
+    <details><summary>Advanced options</summary>
+      <div class="opts">
+        <label>Min. confidence <input id="threshold" type="number" step="0.5" min="3"></label>
+        <label><input id="recursive" type="checkbox" checked> Include sub-folders</label>
+        <label><input id="bestOnly" type="checkbox"> Only the best-matching recording (take) per clip</label>
+      </div>
+    </details>
+    <button id="analyzeBtn" class="primary">Analyze</button>
+  </section>
+
+  <section id="progressPanel" class="panel hidden">
+    <h2 id="progressTitle">Working</h2>
+    <div class="bar"><div id="barFill"></div></div>
+    <div id="progressMsg" class="msg"></div>
+  </section>
+
+  <section id="resultsPanel" class="panel hidden">
+    <h2>2 · Review matches</h2>
+    <div class="summary" id="summary"></div>
+    <table id="matchTable">
+      <thead><tr><th>Video clip</th><th>Synced audio</th><th class="num">Offset</th>
+        <th class="num">Confidence</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <div class="cols" style="margin-top:18px">
+      <div><h2>Unmatched video</h2><table><tbody id="nmVideo"></tbody></table></div>
+      <div><h2>Unmatched audio</h2><table><tbody id="nmAudio"></tbody></table></div>
+    </div>
+    <p class="note" id="clockNote"></p>
+    <p class="note">Offset = where the clip starts inside the audio file. Negative means the audio
+      started after the camera rolled.</p>
+  </section>
+
+  <section id="outputPanel" class="panel hidden">
+    <h2>3 · Copy into grouped folders</h2>
+    <div class="row"><label for="output">Output folder</label>
+      <input id="output" type="text">
+      <button data-pick="output">Browse…</button></div>
+    <p class="note">Creates <span class="file">Grouped Footage &lt;date time&gt;/</span> with one folder per
+      clip and a <span class="file">_No Match/Video</span> &amp; <span class="file">_No Match/Audio</span> folder.</p>
+    <div class="opts-inline">
+      <label><input id="premiereXml" type="checkbox" checked> Create Premiere Pro XML with synced sequences</label>
+      <label><input id="muteCam" type="checkbox"> Mute camera audio in those sequences</label>
+    </div>
+    <button id="organizeBtn" class="primary">Copy &amp; group files</button>
+
+    <div id="tracker" class="tracker hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100">
+      <div class="tracker-head"><b id="trTitle">Grouping footage</b><span id="trPct" class="tracker-pct">0%</span></div>
+      <div class="steps">
+        <span class="step" data-step="copy">1 · Copy files</span>
+        <span class="step" data-step="reports">2 · Sync reports</span>
+        <span class="step" data-step="xml" id="xmlStep">3 · Premiere XML</span>
+      </div>
+      <div class="bar big"><div id="trFill"></div></div>
+      <div class="tracker-stats">
+        <span><b id="trFiles">0 / 0</b> files</span>
+        <span><b id="trBytes">0 B / 0 B</b></span>
+        <span><b id="trSpeed">–</b></span>
+        <span><b id="trEta">–</b> left</span>
+      </div>
+      <div id="trCurrent" class="tracker-current file"></div>
+    </div>
+    <div id="doneBox" class="done-box"></div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let polling = null, threshold = 9;
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} :
+    {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error || r.statusText);
+  return data;
+}
+
+// Parent folder of a macOS (/a/b) or Windows (C:\\a\\b) path, ignoring wrapping quotes
+function parentOf(p) {
+  p = p.trim().replace(/^(["'])(.*)\1$/, '$2').replace(/[\/\\]+$/, '');
+  const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+  if (i < 0) return p;
+  const parent = p.slice(0, i);
+  return /^[A-Za-z]:$/.test(parent) ? parent + '\\' : (parent || '/');
+}
+let fileManager = 'Finder';
+
+api('/api/defaults').then(d => {
+  threshold = d.threshold; $('threshold').value = d.threshold; fileManager = d.file_manager;
+  if (!d.can_pick) document.querySelectorAll('[data-pick]').forEach(b => b.classList.add('hidden'));
+});
+
+const prompts = {video: 'Choose the VIDEO footage folder', audio: 'Choose the AUDIO folder',
+                 output: 'Choose where to create the Grouped Footage folder'};
+document.querySelectorAll('[data-pick]').forEach(btn => btn.onclick = async () => {
+  const k = btn.dataset.pick;
+  const {path} = await api('/api/pick', {prompt: prompts[k]});
+  if (path) { $(k).value = path; if (k === 'video' && !$('output').value) $('output').value = parentOf(path); }
+});
+$('video').addEventListener('change', () => { if (!$('output').value) $('output').value = parentOf($('video').value); });
+
+function setBusy(b) { $('analyzeBtn').disabled = b; $('organizeBtn').disabled = b; }
+
+function showProgress(title) {
+  $('progressPanel').classList.remove('hidden'); $('progressTitle').textContent = title;
+  $('barFill').style.width = '0'; $('progressMsg').className = 'msg'; $('progressMsg').textContent = 'Starting…';
+}
+
+const stageLabel = {scan: 'Scanning', fingerprint: 'Reading audio', match: 'Comparing',
+                    refine: 'Fine-tuning', copy: 'Copying', xml: 'Writing XML', done: 'Done'};
+
+function poll(onDone, onTick, onError) {
+  clearInterval(polling);
+  polling = setInterval(async () => {
+    const s = await api('/api/status');
+    if (onTick) {
+      onTick(s);
+      if (s.state === 'error') { clearInterval(polling); setBusy(false); onError(s.error); }
+      else if (s.state === 'done') { clearInterval(polling); setBusy(false); onDone(s); }
+      return;
+    }
+    const pct = s.total ? Math.round(100 * s.done / s.total) : 0;
+    $('barFill').style.width = (s.state === 'done' ? 100 : pct) + '%';
+    $('progressMsg').textContent = `${stageLabel[s.stage] || s.stage}${s.total ? ` · ${pct}%` : ''} — ${s.message}`;
+    if (s.state === 'error') {
+      clearInterval(polling); setBusy(false);
+      $('progressMsg').className = 'msg err'; $('progressMsg').textContent = s.error;
+    } else if (s.state === 'done') {
+      clearInterval(polling); setBusy(false); onDone(s);
+    }
+  }, 400);
+}
+
+$('analyzeBtn').onclick = async () => {
+  try {
+    setBusy(true); showProgress('Analyzing');
+    $('resultsPanel').classList.add('hidden'); $('outputPanel').classList.add('hidden'); $('tracker').classList.add('hidden'); $('doneBox').innerHTML = '';
+    await api('/api/analyze', {video_dir: $('video').value, audio_dir: $('audio').value,
+      threshold: parseFloat($('threshold').value) || threshold,
+      recursive: $('recursive').checked, best_only: $('bestOnly').checked});
+    poll(s => { $('progressPanel').classList.add('hidden'); render(s.result); });
+  } catch (e) { setBusy(false); $('progressMsg').className = 'msg err'; $('progressMsg').textContent = e.message; }
+};
+
+function confPill(c, distinct) {
+  const cls = c >= threshold * 2 && distinct >= 1.3 ? 'hi' : 'mid';
+  const tip = distinct < 1.3 ? ' title="Another offset scored almost as well (repetitive audio?) — double-check."' : '';
+  return `<span class="pill ${cls}"${tip}>${c.toFixed(1)}${distinct < 1.3 ? ' ⚠' : ''}</span>`;
+}
+function fmtOffset(o) { const s = o < 0 ? '−' : '+'; o = Math.abs(o);
+  const m = Math.floor(o / 60), sec = (o % 60).toFixed(3).padStart(6, '0'); return `${s}${m}:${sec}`; }
+
+function render(r) {
+  const nAudioUsed = new Set(r.groups.flatMap(g => g.audio.map(a => a.file))).size;
+  $('summary').innerHTML =
+    `<div><b>${r.groups.length}</b><span>clips matched</span></div>` +
+    `<div><b>${nAudioUsed}</b><span>audio files used</span></div>` +
+    `<div><b>${r.unmatched_video.length}</b><span>unmatched video</span></div>` +
+    `<div><b>${r.unmatched_audio.length}</b><span>unmatched audio</span></div>`;
+  $('matchTable').querySelector('tbody').innerHTML = r.groups.length ? r.groups.map(g => g.audio.map((a, i) =>
+    `<tr>${i === 0 ? `<td class="file" rowspan="${g.audio.length}">${esc(g.video)}</td>` : ''}
+     <td class="file">${esc(a.file)}</td><td class="num">${fmtOffset(a.offset)}</td>
+     <td class="num">${a.method === 'clock' && !a.linked_to
+        ? `<span class="pill mid" title="The camera mic was silent, so this was placed using the camera's clock. Accurate to about ±${a.uncertainty} s: check sync by eye.">clock ±${a.uncertainty}s</span>`
+        : a.silent ? `<span class="pill mid" title="Copied with its take, left off the Premiere timeline">silent</span>`
+        : a.linked_to ? `<span class="pill hi" title="Recorded in the same take as ${esc(a.linked_to)}">same take</span>`
+        : confPill(a.confidence, a.distinctness)}</td></tr>`).join('')).join('')
+    : '<tr><td colspan="4" class="reason">No matches found.</td></tr>';
+  const nm = (list) => list.length ? list.map(u =>
+    `<tr><td><div class="file">${esc(u.file)}</div><div class="reason">${esc(u.reason)}</div></td></tr>`).join('')
+    : '<tr><td class="reason">None</td></tr>';
+  const nClock = r.groups.filter(g => g.audio.some(a => a.method === 'clock')).length;
+  $('clockNote').innerHTML = nClock ? `<b>${nClock} clip${nClock > 1 ? 's' : ''}</b> had a silent camera mic, so ` +
+    `${nClock > 1 ? 'they were' : 'it was'} placed using the camera's clock instead of sound ` +
+    `(marked <span class="pill mid">clock</span>). That's approximate: check those by eye. ` +
+    `<span class="reason">${esc(r.clock || '')}</span>` : '';
+  $('nmVideo').innerHTML = nm(r.unmatched_video); $('nmAudio').innerHTML = nm(r.unmatched_audio);
+  $('resultsPanel').classList.remove('hidden'); $('outputPanel').classList.remove('hidden');
+  if (!$('output').value) $('output').value = parentOf(r.video_dir);
+}
+
+function fmtBytes(b) {
+  const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0;
+  while (b >= 1000 && i < u.length - 1) { b /= 1000; i++; }
+  return `${b.toFixed(i && b < 10 ? 2 : i ? 1 : 0)} ${u[i]}`;
+}
+function fmtDuration(sec) {
+  if (!isFinite(sec)) return '–';
+  sec = Math.max(0, Math.round(sec));
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60), h = Math.floor(m / 60);
+  return h ? `${h}h ${m % 60}m` : `${m}m ${String(sec % 60).padStart(2, '0')}s`;
+}
+
+const STEP_ORDER = ['copy', 'reports', 'xml'];
+let samples = [];  // recent (time, bytes) points, for a smoothed copy speed
+
+function resetTracker(withXml) {
+  samples = [];
+  const t = $('tracker');
+  t.classList.remove('hidden', 'complete', 'failed');
+  $('xmlStep').classList.toggle('hidden', !withXml);
+  $('trTitle').textContent = 'Grouping footage';
+  $('trFill').style.width = '0'; $('trPct').textContent = '0%';
+  ['trFiles', 'trBytes', 'trSpeed', 'trEta'].forEach(id => $(id).textContent = '–');
+  $('trCurrent').textContent = 'Starting…';
+  document.querySelectorAll('.step').forEach(el => el.className = 'step');
+  $('doneBox').innerHTML = '';
+  t.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+}
+
+function setStep(stage, allDone) {
+  const idx = STEP_ORDER.indexOf(stage);
+  document.querySelectorAll('.step').forEach(el => {
+    const i = STEP_ORDER.indexOf(el.dataset.step);
+    el.className = 'step' + (allDone || i < idx ? ' done' : i === idx ? ' active' : '');
+  });
+}
+
+function updateTracker(s) {
+  const d = s.details || {};
+  if (!STEP_ORDER.includes(s.stage)) return;  // still "Starting…"
+  setStep(s.stage, false);
+  const copying = s.stage === 'copy';
+  const pct = copying ? (s.total ? 100 * s.done / s.total : 0) : 100;
+  $('trFill').style.width = pct.toFixed(1) + '%';
+  $('trPct').textContent = Math.floor(pct) + '%';
+  $('tracker').setAttribute('aria-valuenow', Math.floor(pct));
+  if (d.files_total !== undefined) $('trFiles').textContent = `${d.files_done} / ${d.files_total}`;
+  if (copying) {
+    $('trBytes').textContent = `${fmtBytes(s.done)} / ${fmtBytes(s.total)}`;
+    const now = performance.now() / 1000;
+    samples.push([now, s.done]);
+    while (samples.length > 2 && now - samples[0][0] > 4) samples.shift();
+    const [t0, b0] = samples[0], dt = now - t0;
+    if (dt > 0.5) {
+      const speed = (s.done - b0) / dt;
+      $('trSpeed').textContent = speed > 0 ? `${fmtBytes(speed)}/s` : 'waiting for disk…';
+      $('trEta').textContent = speed > 0 ? fmtDuration((s.total - s.done) / speed) : '–';
+    }
+    $('trCurrent').textContent = d.folder ? `${d.folder}/${d.file}` : s.message;
+  } else {
+    $('trEta').textContent = '0s';
+    $('trCurrent').textContent = s.message;
+  }
+}
+
+$('organizeBtn').onclick = async () => {
+  const withXml = $('premiereXml').checked;
+  try {
+    setBusy(true); resetTracker(withXml);
+    await api('/api/organize', {output_dir: $('output').value,
+      premiere_xml: withXml, mute_camera_audio: $('muteCam').checked});
+  } catch (e) {
+    setBusy(false); $('tracker').classList.add('failed');
+    $('trTitle').textContent = 'Could not start'; $('trCurrent').innerHTML = `<span class="err">${esc(e.message)}</span>`;
+    return;
+  }
+  poll(s => {
+    updateTracker({...s, stage: 'xml', message: 'Finished'});
+    setStep('xml', true);
+    $('tracker').classList.add('complete');
+    $('trTitle').textContent = '✓ Grouping complete';
+    $('trFill').style.width = '100%'; $('trPct').textContent = '100%';
+    $('trSpeed').textContent = '–'; $('trCurrent').textContent = '';
+    $('doneBox').innerHTML = `<div><span class="file">${esc(s.run_dir)}</span> ` +
+      `<button id="revealBtn">Show in ${esc(fileManager)}</button></div>` +
+      (withXml ? `<p class="note">In Premiere: File → Import → ` +
+                 `<span class="file">Synced Clips - Premiere.xml</span> inside that folder.</p>` : '');
+    $('revealBtn').onclick = () => api('/api/reveal', {});
+  }, updateTracker, err => {
+    $('tracker').classList.add('failed');
+    $('trTitle').textContent = 'Grouping failed';
+    $('trCurrent').innerHTML = `<span class="err">${esc(err)}</span>`;
+  });
+};
+</script>
+</body>
+</html>

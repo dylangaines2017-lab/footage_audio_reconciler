@@ -1,0 +1,5 @@
+# Windows batch files must have Windows (CRLF) line endings, or cmd.exe can
+# mis-read labels. Mac/Linux scripts must have Unix (LF) line endings.
+*.bat      text eol=crlf
+*.command  text eol=lf
+*.sh       text eol=lf
