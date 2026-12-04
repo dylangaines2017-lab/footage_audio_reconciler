@@ -1,0 +1,157 @@
+# Footage Audio Reconciler: technical reference
+
+This is for developers and anyone using the command line. For the step-by-step guide, see
+[README.md](README.md).
+
+## Requirements
+
+- Python 3.10+
+- [ffmpeg](https://ffmpeg.org) and ffprobe on `PATH` (`brew install ffmpeg` on macOS)
+- numpy (installed automatically by `pip install -e .`)
+
+## Command line
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
+.venv/bin/footage-reconciler /path/to/Video /path/to/Audio -o /path/to/Output
+.venv/bin/footage-reconciler /path/to/Video /path/to/Audio --dry-run   # preview only
+.venv/bin/footage-reconciler-ui                                         # start the web UI
+```
+
+| Option | Meaning |
+|---|---|
+| `-o, --output` | Where to create `Grouped Footage <timestamp>` (default: the folder containing the video folder) |
+| `-t, --threshold` | Minimum confidence for a match (default 9) |
+| `--best-only` | Keep only the best-matching recording (take) per clip |
+| `--no-recursive` | Don't search sub-folders |
+| `--dry-run` | Analyze and print the plan without copying anything |
+| `--no-xml` | Don't write the Premiere Pro XML |
+| `--mute-camera-audio` | Disable the camera's scratch audio in the Premiere sequences |
+| `--no-clock-fallback` | Don't place clips with silent camera audio by the camera clock |
+| `-j, --workers` | Number of files processed in parallel |
+
+## Output layout
+
+```
+<output folder>/
+└── Grouped Footage 2026-11-29 23-41-07/
+    ├── C0001/
+    │   ├── C0001.MP4
+    │   ├── 101026_080014_Tr1.WAV     ← every file of the matched recorder take
+    │   ├── 101026_080014_Tr2.WAV
+    │   ├── 101026_080014_TrLR.WAV
+    │   └── sync_info.json            ← exact offset of each audio file
+    ├── C0002/ …
+    ├── _No Match/
+    │   ├── Video/
+    │   └── Audio/
+    ├── Synced Clips - Premiere.xml
+    ├── sync_report.csv
+    └── sync_report.json
+```
+
+If two clips share a name (e.g. from two cards), the second folder is named `C0001 (2)`. Files
+are copied in chunks to `<name>.partial`, size-checked, then renamed into place. Free space is
+checked before copying starts, and the output may not be inside either source folder.
+
+## How matching works
+
+1. **Fingerprints:** each file's first audio stream is decoded to mono at 8 kHz. That is turned
+   into 8-band log-energy onset features at 100 frames per second, each normalised to zero mean
+   and unit variance. This makes the fingerprint robust to gain and EQ differences between mics.
+2. **Coarse search:** every clip is cross-correlated with every recording at every possible
+   offset, using an FFT and summing across bands. Scores are normalised by
+   √(overlap × bands), then converted to a robust z-score (median/MAD), which is the
+   **confidence**. Partial overlaps are allowed, with a minimum of 5 s or 80 % of the shorter
+   file.
+3. **Acceptance:** a match needs confidence ≥ threshold (default 9) **and distinctness ≥ 2.5**.
+   Distinctness is the peak z-score divided by the best z-score more than ±1 s away. On a real
+   49-clip shoot, true matches scored 4.5–30× and false ones ≤ 1.6×. Confidence alone allowed
+   short clips (12–15 s) to "match" 10–20 unrelated recordings.
+4. **Takes:** multi-track recorders write one file per input for each take
+   (`*_Tr1`, `*_Tr2`, `*_TrLR`, `*_Mic`, `*_LR`, `*_MS`, `*_ChN`, `*_L`, `*_R`). These files are
+   grouped into one take by folder and name prefix. A take is matched once, using its best file,
+   and its other files are included at the same offset. Their lengths must be within 1 s of each
+   other.
+5. **Fine sync:** the take's best file is refined with GCC-PHAT on 16 kHz waveforms (±250 ms
+   search, 20 s window, noise floor measured over all lags). The result is accurate to well under
+   a millisecond. If the GCC peak is weak, the coarse 10 ms result is kept.
+6. **Silence:** files with an average level below −60 dBFS count as silent. A clip with silent
+   camera audio is reported as such and not compared. A silent recorder input is copied with its
+   take but left off the Premiere timeline.
+7. **Dual mono:** a stereo file whose channels are identical (correlation > 0.999, level
+   difference < 0.5 dB) takes one timeline track.
+
+## Camera-clock fallback (silent camera audio only)
+
+Only clips whose camera audio is silent go through this fallback. Clips that fail to match for
+any other reason stay unmatched. It is in [`clock.py`](footage_reconciler/clock.py) and runs after
+sound matching. Disable it with `--no-clock-fallback`.
+
+1. **Recorder clock:** each recording's start comes from its Broadcast WAV `bext` chunk. That is
+   `date` plus `time_reference` samples since midnight, which is sample-accurate; if there's no
+   time reference, `date` plus the origination time is used. Files without these timestamps can't
+   be placed.
+2. **Camera clock:** three candidate readings are tried, in order of preference:
+   - `creation_time` as the start of recording;
+   - time-of-day timecode, which only fits if it is free-run;
+   - `creation_time` as the end of recording.
+
+   The first one is used unless another fits more than twice as well. This matters because when
+   the calibration clips are all about the same length, the "start" and "end" readings can't be
+   told apart.
+3. **Fit:** for every sound-matched clip, the difference is (recorder start of its best take +
+   sync offset) − camera reading. The tool takes the median of those differences, drops outliers
+   more than 10 s away, and checks the result. It needs ≥ 3 clips, ≥ 60 % of them agreeing, and a
+   spread ≤ 5 s; otherwise the fallback is skipped and the reason says so.
+4. **Placement:** the clip's predicted recorder-clock span is compared with each take's span
+   [start, start + duration]. The take with the most overlap wins, and the overlap must be at
+   least half of the shorter of the clip and the take. Every file of that take is included.
+   Silent inputs are still kept off the timeline.
+5. **Marking:** these matches are marked `method: "clock"` with an `uncertainty`, which is the
+   largest disagreement among the calibration clips. The UI labels them "clock ±N s", the CSV
+   marks them "matched by camera clock", and the Premiere sequence is named
+   `… (clock sync - check)`.
+
+On a real 49-clip shoot (Sony A7S III with whole-second creation times, Zoom H5studio):
+- the fit spread was ±1.9 s;
+- placing each of the 38 sound-matched clips with the clock model, after leaving that clip out
+  of the fit, chose the correct take 38/38 times;
+- the offset error was 0.5 s at the median, 1.1 s at the 90th percentile, and 1.9 s at worst.
+
+## Premiere Pro XML (FCP7 xmeml v4)
+
+- **Sequences:** a "Synced Clips" bin with one sequence per clip, plus an "All Synced Clips"
+  stringout (one per frame rate, with 1 s gaps). The video and all its audio are linked.
+- **Timing:** sequence positions are whole frames. Exact sub-frame source offsets are in
+  `pproTicksIn` / `pproTicksOut` (254,016,000,000 ticks per second).
+- **File definitions:** every `<file>` is written out in full each time. Importers walk the
+  document in different orders (OpenTimelineIO reads the stringout first), so a bare back-reference
+  could be read before its definition. File ids include the frame rate.
+- **Paths:** each sequence points at the copies inside its own clip folder.
+
+## Web UI
+
+`footage_reconciler/web.py` is a stdlib `http.server` bound to 127.0.0.1:8765 (it falls back to
+any free port). It only answers requests addressed to its own host, and POSTs must be
+`application/json`, which blocks other websites from driving it. Folder pickers use `osascript`
+on macOS.
+
+## Tests
+
+```bash
+.venv/bin/pytest
+```
+
+The tests build a synthetic shoot. It includes:
+- recorder files, including a Zoom-style take with a silent input and a dual-mono mix;
+- camera clips with degraded audio;
+- a clip with silent camera audio, and a clip with no audio track;
+- an unrelated recording;
+- duplicate clip names, and AppleDouble junk files.
+
+They check:
+- the matches, with offsets accurate to 3 ms;
+- the folder layout and the XML structure;
+- byte-level copy progress;
+- that the source files are unchanged byte for byte afterwards.

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Callable
 
 from .media import AUDIO_EXTS, VIDEO_EXTS, MediaFile, probe, require_ffmpeg, scan_folder
+from .clock import ClockModel, fit as fit_clock, place as place_by_clock
 from .sync import (SyncResult, coarse_sync, extract_features_and_level, is_dual_mono,
                    refine_sync)
 
@@ -19,6 +20,7 @@ MIN_DISTINCTNESS = 2.5
 # Audio quieter than this on average is treated as silent: an unused recorder
 # input, or a camera whose microphone was off.
 SILENT_DB = -60.0
+SILENT_CAMERA = "camera audio is silent "
 # Two files of one multi-track take may differ in length by at most this much.
 TAKE_DURATION_TOLERANCE = 1.0
 
@@ -46,6 +48,8 @@ class Match:
     audio: MediaFile
     result: SyncResult
     linked_to: str | None = None  # set when included as another track of a matched take
+    method: str = "audio"         # "audio" (waveform sync) or "clock" (camera-clock fallback)
+    uncertainty: float | None = None  # seconds, for clock placements
 
     @property
     def silent(self) -> bool:
@@ -61,6 +65,7 @@ class Analysis:
     matches: dict[Path, list[Match]] = field(default_factory=dict)   # video path -> matches
     reasons: dict[Path, str] = field(default_factory=dict)            # why a file has no match
     threshold: float = DEFAULT_THRESHOLD
+    clock: ClockModel | None = None
 
     @property
     def matched_audio(self) -> set[Path]:
@@ -86,6 +91,7 @@ class Analysis:
             "video_dir": str(self.video_dir),
             "audio_dir": str(self.audio_dir),
             "threshold": self.threshold,
+            "clock": self.clock.describe() if self.clock else None,
             "groups": [
                 {
                     "video": rel(v, self.video_dir),
@@ -101,6 +107,8 @@ class Analysis:
                             "refined": m.result.refined,
                             "linked_to": m.linked_to,
                             "silent": m.silent,
+                            "method": m.method,
+                            "uncertainty": m.uncertainty,
                             "level_db": None if m.audio.level_db is None else round(m.audio.level_db, 1),
                         }
                         for m in self.matches[v.path]
@@ -127,6 +135,7 @@ def _check_dirs(video_dir: Path, audio_dir: Path) -> None:
 
 def analyze(video_dir: Path, audio_dir: Path, *, threshold: float = DEFAULT_THRESHOLD,
             best_only: bool = False, recursive: bool = True, workers: int | None = None,
+            clock_fallback: bool = True,
             progress: ProgressFn = _noop) -> Analysis:
     require_ffmpeg()
     video_dir, audio_dir = Path(video_dir).expanduser(), Path(audio_dir).expanduser()
@@ -176,7 +185,7 @@ def analyze(video_dir: Path, audio_dir: Path, *, threshold: float = DEFAULT_THRE
 
     for v in videos:
         if v.level_db is not None and v.level_db < SILENT_DB:
-            reasons[v.path] = (f"camera audio is silent ({v.level_db:.0f} dB), "
+            reasons[v.path] = (f"{SILENT_CAMERA}({v.level_db:.0f} dB), "
                                "so there is nothing to sync against")
     usable_v = [v for v in videos if v.features is not None and len(v.features)
                 and v.path not in reasons]
@@ -249,6 +258,9 @@ def analyze(video_dir: Path, audio_dir: Path, *, threshold: float = DEFAULT_THRE
                                 else Match(a, lead.result, linked_to=lead.audio.name))
         analysis.matches[v_path] = expanded
 
+    if clock_fallback:
+        _clock_fallback(analysis, takes)
+
     # Stereo files with identical channels only need one timeline track.
     used = {v.path: v for v in videos if v.path in analysis.matches}
     used.update({m.audio.path: m.audio for ms in analysis.matches.values() for m in ms})
@@ -263,3 +275,46 @@ def analyze(video_dir: Path, audio_dir: Path, *, threshold: float = DEFAULT_THRE
         mf.features = None
     progress("done", 1, 1, "Analysis complete")
     return analysis
+
+
+def _clock_fallback(analysis: Analysis, takes: dict[tuple[Path, str], list[MediaFile]]) -> None:
+    """Place clips whose camera audio is silent, using the camera's clock.
+
+    Only for those clips: everything else is matched by sound or stays unmatched.
+    The clock difference between camera and recorder is learned from the clips
+    that did match by sound, and only used if they agree closely."""
+    silent = [v for v in analysis.videos
+              if not analysis.matches.get(v.path)
+              and analysis.reasons.get(v.path, "").startswith(SILENT_CAMERA)]
+    if not silent:
+        return
+    pairs = []
+    for v in analysis.videos:
+        leads = [m for m in analysis.matches.get(v.path, [])
+                 if m.method == "audio" and not m.linked_to and m.audio.start_time is not None]
+        if leads:  # one sample per clip: its best sound match
+            pairs.append((v, leads[0].audio.start_time + leads[0].result.offset))
+    model = fit_clock(pairs)
+    if model is None:
+        for v in silent:
+            analysis.reasons[v.path] += (" (camera-clock fallback not possible: the recorder "
+                                         "files lack timestamps, or the clocks don't agree)")
+        return
+    analysis.clock = model
+    for v in silent:
+        spot = place_by_clock(model, v, list(takes.values()))
+        if spot is None:
+            analysis.reasons[v.path] += "; no recorder take was running at that time (by camera clock)"
+            continue
+        t0 = min(f.start_time for f in spot.take if f.start_time is not None)
+        matches, lead = [], None
+        for a in sorted(spot.take, key=lambda a: a.name.lower()):
+            # each file's own start time, in case files of a take start a little apart
+            off = spot.offset + t0 - (a.start_time if a.start_time is not None else t0)
+            r = SyncResult(offset=off, confidence=0.0, similarity=0.0, distinctness=0.0,
+                           overlap=spot.overlap)
+            m = Match(a, r, linked_to=lead, method="clock", uncertainty=round(model.uncertainty, 1))
+            lead = lead or a.name
+            matches.append(m)
+        analysis.matches[v.path] = matches
+        del analysis.reasons[v.path]

@@ -51,6 +51,9 @@ class MediaFile:
     audio_channels: int = 0
     sample_rate: int = 48000
     level_db: float | None = None     # average loudness of the first audio track (dBFS)
+    # Clock information, used only by the camera-clock fallback (see clock.py)
+    start_time: float | None = None   # recording start per the device clock, seconds since 1970
+    timecode: str | None = None       # start timecode (HH:MM:SS:FF), if the file has one
     dual_mono: bool = False           # stereo file whose two channels are identical
 
     @property
@@ -124,7 +127,39 @@ def probe(path: Path, kind: str) -> MediaFile:
                 break
     tags = fmt.get("tags", {}) or {}
     mf.creation_time = tags.get("creation_time") or tags.get("date")
+    mf.start_time = _start_time(tags, mf.sample_rate)
+    for st in [fmt] + streams:
+        tc = (st.get("tags") or {}).get("timecode")
+        if tc:
+            mf.timecode = tc
+            break
     return mf
+
+
+def _start_time(tags: dict, sample_rate: int) -> float | None:
+    """When the recording started, per the device's own clock (which may be wrong).
+
+    Broadcast WAV (most pro recorders) stores the start as a date plus a
+    sample-accurate count of samples since midnight; cameras store an ISO
+    creation_time. Times are treated as plain clock readings, without time zones."""
+    from datetime import datetime, timezone
+
+    def epoch(dt: datetime) -> float:
+        return dt.replace(tzinfo=timezone.utc).timestamp()
+
+    date = (tags.get("date") or "").strip()
+    try:
+        if date and tags.get("time_reference") not in (None, "") and sample_rate:
+            day = datetime.strptime(date[:10].replace(":", "-").replace("/", "-"), "%Y-%m-%d")
+            return epoch(day) + int(tags["time_reference"]) / sample_rate
+        ct = (tags.get("creation_time") or "").strip()
+        if date and len(ct) == 8 and ct.count(":") == 2:  # BWF origination time only
+            return epoch(datetime.strptime(f"{date[:10]} {ct}", "%Y-%m-%d %H:%M:%S"))
+        if "T" in ct or " " in ct:  # ISO date-time, e.g. 2020-03-18T07:23:54.000000Z
+            return epoch(datetime.fromisoformat(ct.replace("Z", "")[:26]))
+    except ValueError:
+        pass
+    return None
 
 
 def _ratio(text: str | None) -> float | None:

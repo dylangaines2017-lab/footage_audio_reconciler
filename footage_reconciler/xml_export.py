@@ -279,7 +279,8 @@ def build_xml(analysis: Analysis, paths: dict[tuple[Path, Path], Path], project_
         for v, ms in clips:
             dest = paths.get((v.path, v.path))
             dest_name = dest.parent.name if dest else v.path.stem
-            _sequence(doc, bin_children, f"{dest_name} (synced)", Rate.nearest(v.fps), [(v, ms)],
+            label = "clock sync - check" if any(m.method == "clock" for m in ms) else "synced"
+            _sequence(doc, bin_children, f"{dest_name} ({label})", Rate.nearest(v.fps), [(v, ms)],
                       mute_camera)
 
         by_rate: dict[Rate, list] = {}

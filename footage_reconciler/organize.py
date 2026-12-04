@@ -149,9 +149,13 @@ def _write_reports(analysis: Analysis, run_dir: Path, ops: list[tuple[Path, Path
             if ms:
                 for m in ms:
                     r = m.result
-                    w.writerow([v.name, m.audio.name, f"{r.offset:.4f}", f"{r.confidence:.1f}",
-                                f"{r.similarity:.3f}", f"{min(r.distinctness, 99):.2f}",
-                                f"{r.overlap:.2f}", "matched",
+                    by_clock = m.method == "clock"
+                    w.writerow([v.name, m.audio.name, f"{r.offset:.4f}",
+                                "" if by_clock else f"{r.confidence:.1f}",
+                                "" if by_clock else f"{r.similarity:.3f}",
+                                "" if by_clock else f"{min(r.distinctness, 99):.2f}",
+                                f"{r.overlap:.2f}",
+                                "matched by camera clock" if by_clock else "matched",
                                 _note(m)])
             else:
                 w.writerow([v.name, "", "", "", "", "", "", "no match", analysis.reasons.get(v.path, "")])
@@ -171,7 +175,11 @@ def _write_reports(analysis: Analysis, run_dir: Path, ops: list[tuple[Path, Path
                     "source": str(m.audio.path),
                     "offset_seconds": round(m.result.offset, 4),
                     "explanation": _explain(m.result.offset),
-                    "confidence": round(m.result.confidence, 1),
+                    "confidence": None if m.method == "clock" else round(m.result.confidence, 1),
+                    "method": m.method,
+                    **({"approximate": f"placed by camera clock, accurate to about "
+                                       f"±{m.uncertainty} s: check sync by eye"}
+                       if m.method == "clock" else {}),
                 }
                 for m in ms
             ],
@@ -181,6 +189,9 @@ def _write_reports(analysis: Analysis, run_dir: Path, ops: list[tuple[Path, Path
 
 def _note(m) -> str:
     notes = []
+    if m.method == "clock":
+        notes.append(f"camera mic was silent: placed by camera clock, approximate "
+                     f"(±{m.uncertainty} s), check sync by eye")
     if m.linked_to:
         notes.append(f"same take as {m.linked_to}")
     if m.silent:

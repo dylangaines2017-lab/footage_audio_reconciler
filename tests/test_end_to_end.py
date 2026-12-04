@@ -39,11 +39,20 @@ def test_matches_and_offsets(shoot, analysis):
         assert video in groups, f"{video} not matched"
         assert set(groups[video]) == set(audios), (video, groups[video].keys())
         for audio, offset in audios.items():
-            # AAC encoder priming can shift by a fraction of a ms; well within a frame
-            assert groups[video][audio]["offset"] == pytest.approx(offset, abs=0.003), (video, audio)
+            got_audio = groups[video][audio]
+            if got_audio["method"] == "clock":  # camera clock: whole-second stamps
+                assert got_audio["offset"] == pytest.approx(offset, abs=1.5), (video, audio)
+            else:  # AAC encoder priming can shift by a fraction of a ms; well within a frame
+                assert got_audio["offset"] == pytest.approx(offset, abs=0.003), (video, audio)
     assert {Path(u["file"]).name for u in got["unmatched_video"]} == expected["unmatched_video"]
     reasons = {Path(u["file"]).name: u["reason"] for u in got["unmatched_video"]}
-    assert "silent" in reasons["C0006_SILENTCAM.MP4"]
+    assert "silent" in reasons["C0007_SILENTCAM_NOREC.MP4"]
+    assert "no recorder take was running" in reasons["C0007_SILENTCAM_NOREC.MP4"]
+    # only the silent-camera clip was placed by clock; every other match is by sound
+    methods = {v: {a["method"] for a in g.values()} for v, g in groups.items()}
+    assert methods.pop("C0006_SILENTCAM.MP4") == {"clock"}
+    assert all(m == {"audio"} for m in methods.values())
+    assert got["clock"] and "3 sound-matched clips" in got["clock"]
     take = groups["C0005.MP4"]
     assert take["251004_101500/251004_101500_Tr2.WAV"]["silent"]  # joined via its take
     assert sum(a["linked_to"] is None for a in take.values()) == 1  # one take, matched once
@@ -62,7 +71,10 @@ def test_organize_copies_without_touching_sources(shoot, analysis, tmp_path):
     assert (run_dir / "C0001 (2)" / "C0001.MP4").exists()  # duplicate name disambiguated
     assert (run_dir / "C0002" / "ZOOM0002.mp3").exists()
     assert {p.name for p in (run_dir / NO_MATCH_DIR / "Video").iterdir()} == \
-        {"C0003.MP4", "C0004_NOAUDIO.MP4", "C0006_SILENTCAM.MP4"}
+        {"C0003.MP4", "C0004_NOAUDIO.MP4", "C0007_SILENTCAM_NOREC.MP4"}
+    assert (run_dir / "C0006_SILENTCAM" / "251004_101500_Tr1.WAV").exists()
+    report = (run_dir / "sync_report.csv").read_text()
+    assert "matched by camera clock" in report and "check sync by eye" in report
     assert sorted(p.name for p in (run_dir / "C0005").iterdir()) == [
         "251004_101500_Tr1.WAV", "251004_101500_Tr2.WAV", "251004_101500_TrLR.WAV",
         "C0005.MP4", "sync_info.json"]
@@ -87,5 +99,5 @@ def test_organize_reports_byte_level_progress(analysis, tmp_path, monkeypatch):
     assert done == sorted(done)                       # never goes backwards
     assert copy[-1][0] == copy[-1][1] > 0             # finishes at 100% of bytes
     assert len(copy) > 2 * copy[-1][2]["files_total"]  # updates within files, not just between
-    assert copy[-1][2]["files_done"] == copy[-1][2]["files_total"] == 16
+    assert copy[-1][2]["files_done"] == copy[-1][2]["files_total"] == 20
     assert [a[0] for a, _ in events if a[0] != "copy"] == ["reports", "xml"]

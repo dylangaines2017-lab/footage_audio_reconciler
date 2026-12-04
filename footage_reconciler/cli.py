@@ -39,6 +39,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-recursive", action="store_true", help="don't look in sub-folders")
     p.add_argument("--dry-run", action="store_true", help="analyse and show the plan, copy nothing")
     p.add_argument("--no-xml", action="store_true", help="don't write the Premiere Pro XML")
+    p.add_argument("--no-clock-fallback", action="store_true",
+                   help="don't place clips with silent camera audio by the camera clock")
     p.add_argument("--mute-camera-audio", action="store_true",
                    help="disable the camera's scratch audio in the Premiere sequences")
     p.add_argument("-j", "--workers", type=int, default=None, help="parallel workers")
@@ -47,7 +49,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         analysis = analyze(args.video_dir, args.audio_dir, threshold=args.threshold,
                            best_only=args.best_only, recursive=not args.no_recursive,
-                           workers=args.workers, progress=_progress)
+                           workers=args.workers, progress=_progress,
+                           clock_fallback=not args.no_clock_fallback)
     except (ValueError, RuntimeError) as e:
         print(f"\nError: {e}", file=sys.stderr)
         return 2
@@ -57,7 +60,8 @@ def main(argv: list[str] | None = None) -> int:
         ms = analysis.matches.get(v.path)
         if ms:
             for m in ms:
-                extra = " (same take)" if m.linked_to else ""
+                extra = f" (by camera clock, ±{m.uncertainty} s)" if m.method == "clock" else ""
+                extra += " (same take)" if m.linked_to else ""
                 extra += " (silent)" if m.silent else ""
                 print(f"  MATCH  {v.name}  <->  {m.audio.name}   offset {m.result.offset:+.3f}s  "
                       f"confidence {m.result.confidence:.1f}{extra}")

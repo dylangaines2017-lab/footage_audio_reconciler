@@ -123,6 +123,7 @@
       <div><h2>Unmatched video</h2><table><tbody id="nmVideo"></tbody></table></div>
       <div><h2>Unmatched audio</h2><table><tbody id="nmAudio"></tbody></table></div>
     </div>
+    <p class="note" id="clockNote"></p>
     <p class="note">Offset = where the clip starts inside the audio file. Negative means the audio
       started after the camera rolled.</p>
   </section>
@@ -250,13 +251,20 @@ function render(r) {
   $('matchTable').querySelector('tbody').innerHTML = r.groups.length ? r.groups.map(g => g.audio.map((a, i) =>
     `<tr>${i === 0 ? `<td class="file" rowspan="${g.audio.length}">${esc(g.video)}</td>` : ''}
      <td class="file">${esc(a.file)}</td><td class="num">${fmtOffset(a.offset)}</td>
-     <td class="num">${a.silent ? `<span class="pill mid" title="Copied with its take, left off the Premiere timeline">silent</span>`
+     <td class="num">${a.method === 'clock' && !a.linked_to
+        ? `<span class="pill mid" title="The camera mic was silent, so this was placed using the camera's clock. Accurate to about ±${a.uncertainty} s: check sync by eye.">clock ±${a.uncertainty}s</span>`
+        : a.silent ? `<span class="pill mid" title="Copied with its take, left off the Premiere timeline">silent</span>`
         : a.linked_to ? `<span class="pill hi" title="Recorded in the same take as ${esc(a.linked_to)}">same take</span>`
         : confPill(a.confidence, a.distinctness)}</td></tr>`).join('')).join('')
     : '<tr><td colspan="4" class="reason">No matches found.</td></tr>';
   const nm = (list) => list.length ? list.map(u =>
     `<tr><td><div class="file">${esc(u.file)}</div><div class="reason">${esc(u.reason)}</div></td></tr>`).join('')
     : '<tr><td class="reason">None</td></tr>';
+  const nClock = r.groups.filter(g => g.audio.some(a => a.method === 'clock')).length;
+  $('clockNote').innerHTML = nClock ? `<b>${nClock} clip${nClock > 1 ? 's' : ''}</b> had a silent camera mic, so ` +
+    `${nClock > 1 ? 'they were' : 'it was'} placed using the camera's clock instead of sound ` +
+    `(marked <span class="pill mid">clock</span>). That's approximate: check those by eye. ` +
+    `<span class="reason">${esc(r.clock || '')}</span>` : '';
   $('nmVideo').innerHTML = nm(r.unmatched_video); $('nmAudio').innerHTML = nm(r.unmatched_audio);
   $('resultsPanel').classList.remove('hidden'); $('outputPanel').classList.remove('hidden');
   if (!$('output').value) $('output').value = parentOf(r.video_dir);
