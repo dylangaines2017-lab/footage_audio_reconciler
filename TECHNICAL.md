@@ -9,10 +9,30 @@ This is for developers and anyone using the command line. For the step-by-step g
 - [ffmpeg](https://ffmpeg.org) and ffprobe on `PATH` (`brew install ffmpeg` on macOS)
 - numpy (installed automatically by `pip install -e .`)
 
+## Platforms
+
+- **macOS:** the `Footage Reconciler.command` launcher; the folder picker uses `osascript`.
+- **Windows 10/11:** the `Footage Reconciler (Windows).bat` launcher, which must keep CRLF line
+  endings (enforced by `.gitattributes`). It finds Python through `py -3` or `python` and adds
+  winget's `Links` folder to `PATH`. The folder picker is a PowerShell `FolderBrowserDialog` with
+  a top-most owner window and UTF-8 output. "Show in File Explorer" runs `explorer`. The server
+  doesn't set `SO_REUSEADDR` on Windows, so a second copy can't silently share the port. Pasted
+  paths have Windows' "Copy as path" quotes stripped.
+- **Linux:** runs from the command line or `footage-reconciler-ui`; there's no folder picker.
+- **Reports:** always UTF-8 (the CSV with a byte-order mark for Excel), whatever the system's
+  default encoding is.
+- **Premiere XML paths:**
+  - drive paths become `file://localhost/D%3A/…`;
+  - network shares (`\\server\share\…`) become `file://server/share/…`.
+- **Automated tests:** [`.github/workflows/tests.yml`](.github/workflows/tests.yml) runs the
+  suite on Windows, macOS and Linux with Python 3.10 and 3.13. It also starts the app through
+  the Windows `.bat` launcher and checks that the page is served.
+
 ## Command line
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
+# Windows: py -3 -m venv .venv  then  .venv\Scripts\pip install -e ".[dev]"
 .venv/bin/footage-reconciler /path/to/Video /path/to/Audio -o /path/to/Output
 .venv/bin/footage-reconciler /path/to/Video /path/to/Audio --dry-run   # preview only
 .venv/bin/footage-reconciler-ui                                         # start the web UI

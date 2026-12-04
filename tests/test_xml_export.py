@@ -1,7 +1,6 @@
 import shutil
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from urllib.parse import unquote
 
 import pytest
 
@@ -12,6 +11,7 @@ from footage_reconciler.sync import SyncResult
 from footage_reconciler.xml_export import TICKS_PER_SECOND, Rate, build_xml
 
 from .test_end_to_end import analysis, shoot  # noqa: F401  (module fixtures)
+from .urls import url_to_path
 
 
 def _mf(name, kind, dur, **kw):
@@ -78,8 +78,8 @@ def test_links_and_file_refs():
         assert by_id.setdefault(f.get("id"), canon) == canon
     assert len(by_id) == 2
     defined = list(root.iter("file"))
-    urls = {unquote(f.findtext("pathurl")) for f in defined}
-    assert "file://localhost/out/A001/A001.MOV" in urls
+    paths = {url_to_path(f.findtext("pathurl")) for f in defined}
+    assert Path("/out/A001/A001.MOV").resolve() in paths
     ids = {ci.get("id") for ci in root.iter("clipitem")}
     for ci in root.iter("clipitem"):
         refs = [ln.findtext("linkclipref") for ln in ci.findall("link")]
@@ -103,11 +103,11 @@ def test_organize_writes_xml_pointing_at_copies(analysis, tmp_path):  # noqa: F8
     for seq in root.find("project/children/bin/children").findall("sequence"):
         folder = seq.findtext("name").removesuffix(" (synced)").removesuffix(" (clock sync - check)")
         for f in seq.iter("file"):
-            p = Path(unquote(f.findtext("pathurl")).removeprefix("file://localhost"))
+            p = url_to_path(f.findtext("pathurl"))
             assert p.parent.name == folder, (folder, p)
     for f in root.iter("file"):
         if f.find("pathurl") is not None:
-            p = Path(unquote(f.findtext("pathurl")).removeprefix("file://localhost"))
+            p = url_to_path(f.findtext("pathurl"))
             assert p.exists() and run_dir.resolve() in p.parents
     names = [s.findtext("name") for s in root.iter("sequence")]
     assert sorted(names) == ["All Synced Clips", "C0001 (2) (synced)", "C0001 (synced)",

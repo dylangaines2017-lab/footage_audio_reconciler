@@ -138,9 +138,11 @@ def organize(analysis: Analysis, output_root: Path, progress: ProgressFn = _noop
 def _write_reports(analysis: Analysis, run_dir: Path, ops: list[tuple[Path, Path]]) -> None:
     dest = {src: dst for src, dst in ops}
     data = analysis.to_dict()
-    (run_dir / "sync_report.json").write_text(json.dumps(data, indent=2))
+    # Always UTF-8: the system default (e.g. cp1252 on Windows) can't hold every filename.
+    (run_dir / "sync_report.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
 
-    with open(run_dir / "sync_report.csv", "w", newline="") as fh:
+    # utf-8-sig: the byte-order mark makes Excel on Windows read the file as UTF-8
+    with open(run_dir / "sync_report.csv", "w", newline="", encoding="utf-8-sig") as fh:
         w = csv.writer(fh)
         w.writerow(["video", "audio", "audio_offset_seconds", "confidence", "similarity",
                     "distinctness", "overlap_seconds", "status", "note"])
@@ -184,7 +186,8 @@ def _write_reports(analysis: Analysis, run_dir: Path, ops: list[tuple[Path, Path
                 for m in ms
             ],
         }
-        (dest[v.path].parent / "sync_info.json").write_text(json.dumps(info, indent=2))
+        (dest[v.path].parent / "sync_info.json").write_text(json.dumps(info, indent=2),
+                                                             encoding="utf-8")
 
 
 def _note(m) -> str:

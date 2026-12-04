@@ -174,10 +174,18 @@ async function api(path, body) {
   return data;
 }
 
-function parentOf(p) { p = p.replace(/\/+$/, ''); return p.slice(0, p.lastIndexOf('/')) || '/'; }
+// Parent folder of a macOS (/a/b) or Windows (C:\\a\\b) path, ignoring wrapping quotes
+function parentOf(p) {
+  p = p.trim().replace(/^(["'])(.*)\1$/, '$2').replace(/[\/\\]+$/, '');
+  const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+  if (i < 0) return p;
+  const parent = p.slice(0, i);
+  return /^[A-Za-z]:$/.test(parent) ? parent + '\\' : (parent || '/');
+}
+let fileManager = 'Finder';
 
 api('/api/defaults').then(d => {
-  threshold = d.threshold; $('threshold').value = d.threshold;
+  threshold = d.threshold; $('threshold').value = d.threshold; fileManager = d.file_manager;
   if (!d.can_pick) document.querySelectorAll('[data-pick]').forEach(b => b.classList.add('hidden'));
 });
 
@@ -186,7 +194,7 @@ const prompts = {video: 'Choose the VIDEO footage folder', audio: 'Choose the AU
 document.querySelectorAll('[data-pick]').forEach(btn => btn.onclick = async () => {
   const k = btn.dataset.pick;
   const {path} = await api('/api/pick', {prompt: prompts[k]});
-  if (path) { $(k).value = path.replace(/\/$/, ''); if (k === 'video' && !$('output').value) $('output').value = parentOf(path); }
+  if (path) { $(k).value = path; if (k === 'video' && !$('output').value) $('output').value = parentOf(path); }
 });
 $('video').addEventListener('change', () => { if (!$('output').value) $('output').value = parentOf($('video').value); });
 
@@ -355,7 +363,7 @@ $('organizeBtn').onclick = async () => {
     $('trFill').style.width = '100%'; $('trPct').textContent = '100%';
     $('trSpeed').textContent = '–'; $('trCurrent').textContent = '';
     $('doneBox').innerHTML = `<div><span class="file">${esc(s.run_dir)}</span> ` +
-      `<button id="revealBtn">Show in Finder</button></div>` +
+      `<button id="revealBtn">Show in ${esc(fileManager)}</button></div>` +
       (withXml ? `<p class="note">In Premiere: File → Import → ` +
                  `<span class="file">Synced Clips - Premiere.xml</span> inside that folder.</p>` : '');
     $('revealBtn').onclick = () => api('/api/reveal', {});

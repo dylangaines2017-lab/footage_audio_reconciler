@@ -15,10 +15,11 @@ frame. The exact sub-frame offset is written in Premiere's own `pproTicksIn` and
 from __future__ import annotations
 
 import math
+import os
 import xml.etree.ElementTree as ET
 from collections import Counter
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from urllib.parse import quote
 
 from .media import MediaFile
@@ -67,6 +68,19 @@ def _rate(parent: ET.Element, rate: Rate) -> None:
 
 
 def path_url(path: Path) -> str:
+    """A file URL in the form Premiere Pro writes and reads.
+
+    macOS:   /Users/me/A 1.mov        -> file://localhost/Users/me/A%201.mov
+    Windows: D:\\Shoots\\A 1.mov       -> file://localhost/D%3A/Shoots/A%201.mov
+    Windows network share: \\\\nas\\media\\A.mov -> file://nas/media/A.mov
+    """
+    if isinstance(path, PureWindowsPath):  # includes real paths when running on Windows
+        p = PureWindowsPath(os.path.abspath(path)) if os.name == "nt" else path
+        if p.drive.startswith("\\\\"):  # UNC: \\server\share
+            server, _, share = p.drive.strip("\\").partition("\\")
+            rest = "/".join(p.parts[1:])
+            return f"file://{quote(server)}/{quote(share)}/" + quote(rest, safe="/")
+        return "file://localhost/" + quote(p.as_posix(), safe="/")
     return "file://localhost" + quote(str(Path(path).resolve()), safe="/")
 
 

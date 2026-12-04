@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import statistics
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from .media import MediaFile
 
@@ -57,8 +57,9 @@ def _timecode_seconds(mf: MediaFile) -> float | None:
         hh, mm, ss, ff = (int(x) for x in mf.timecode.replace(";", ":").split(":"))
     except ValueError:
         return None
-    day = datetime.fromtimestamp(mf.start_time, timezone.utc).replace(
-        hour=0, minute=0, second=0, microsecond=0).timestamp()
+    # (not datetime.fromtimestamp: on Windows it fails for camera clocks set before 1970)
+    when = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=mf.start_time)
+    day = when.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     return day + hh * 3600 + mm * 60 + ss + ff / round(mf.fps)
 
 

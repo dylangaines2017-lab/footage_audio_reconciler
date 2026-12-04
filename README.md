@@ -16,6 +16,10 @@ its sound, ready to edit.
 
 This guide assumes no technical experience. It is written for a **Mac**.
 
+> **On Windows?** Follow the **[Windows guide](README-Windows.md)** to set up and open the app,
+> then come back here for [using the app](#4-using-the-app-step-by-step). The app works the same
+> on both.
+
 ---
 
 ## Contents
