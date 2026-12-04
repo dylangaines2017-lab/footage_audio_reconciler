@@ -44,9 +44,10 @@ def camera_mic(x: np.ndarray, seed: int) -> np.ndarray:
 
 
 def write_wav(path: Path, x: np.ndarray) -> None:
+    """Write mono (n,) or multi-channel (n, channels) audio."""
     pcm = (np.clip(x, -1, 1) * 32767).astype("<i2")
     with wave.open(str(path), "wb") as w:
-        w.setnchannels(1)
+        w.setnchannels(1 if x.ndim == 1 else x.shape[1])
         w.setsampwidth(2)
         w.setframerate(SR)
         w.writeframes(pcm.tobytes())
@@ -88,6 +89,16 @@ def build(root: Path) -> dict:
     write_wav(adir / "ROOMTONE.WAV", unrelated_rec)
     (adir / "._ZOOM0001.WAV").write_bytes(b"\x00junk")  # macOS AppleDouble file: must be ignored
 
+    # A multi-track recorder take, laid out like a Zoom: one folder per take with
+    # Tr1 (mic in use), Tr2 (unused input: silence) and TrLR (a dual-mono mix).
+    take3 = scene(70, seed=6)
+    tdir = adir / "251004_101500"
+    tdir.mkdir()
+    write_wav(tdir / "251004_101500_Tr1.WAV", take3)
+    hiss = 1e-5 * np.random.default_rng(7).standard_normal(len(take3)).astype(np.float32)
+    write_wav(tdir / "251004_101500_Tr2.WAV", hiss)
+    write_wav(tdir / "251004_101500_TrLR.WAV", np.stack([take3 * 0.7, take3 * 0.7], axis=1))
+
     s = lambda a, b: slice(int(a * SR), int(b * SR))  # noqa: E731
     make_video(vdir / "C0001.MP4", camera_mic(take1[s(20, 50)], 11), tmp)
     # Camera rolled 3 s before the recorder: pad the front with other noise
@@ -96,12 +107,18 @@ def build(root: Path) -> dict:
     make_video(vdir / "C0003.MP4", camera_mic(unrelated_cam, 13), tmp)  # no recorder audio
     make_video(vdir / "C0004_NOAUDIO.MP4", None, tmp)                    # no audio track
     make_video(vdir / "CARD_B" / "C0001.MP4", camera_mic(take1[s(70, 100)], 14), tmp)  # dup name
+    make_video(vdir / "C0005.MP4", camera_mic(take3[s(12, 42)], 15), tmp)
+    # camera mic switched off: only a whisper of noise (like the real -79 dB clips)
+    make_video(vdir / "C0006_SILENTCAM.MP4", 1e-5 * camera_mic(take3[s(40, 60)], 16), tmp)
     tmp.rmdir()
 
     return {
         "C0001.MP4": {"ZOOM0001.WAV": 20.0, "ZOOM0001_LAV.WAV": 18.5},
         "C0002.MP4": {"ZOOM0002.mp3": -3.0},
         "CARD_B/C0001.MP4": {"ZOOM0001.WAV": 70.0, "ZOOM0001_LAV.WAV": 68.5},
-        "unmatched_video": {"C0003.MP4", "C0004_NOAUDIO.MP4"},
+        "C0005.MP4": {"251004_101500/251004_101500_Tr1.WAV": 12.0,
+                      "251004_101500/251004_101500_Tr2.WAV": 12.0,
+                      "251004_101500/251004_101500_TrLR.WAV": 12.0},
+        "unmatched_video": {"C0003.MP4", "C0004_NOAUDIO.MP4", "C0006_SILENTCAM.MP4"},
         "unmatched_audio": {"ROOMTONE.WAV"},
     }

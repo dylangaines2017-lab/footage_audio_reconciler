@@ -111,7 +111,11 @@ def test_organize_writes_xml_pointing_at_copies(analysis, tmp_path):  # noqa: F8
             assert p.exists() and run_dir.resolve() in p.parents
     names = [s.findtext("name") for s in root.iter("sequence")]
     assert sorted(names) == ["All Synced Clips", "C0001 (2) (synced)", "C0001 (synced)",
-                             "C0002 (synced)"]
+                             "C0002 (synced)", "C0005 (synced)"]
+    # Recorder take: camera (mono) + Tr1 + TrLR on ONE track (dual mono); silent Tr2 left off
+    _, items = _clipitems(root, "C0005 (synced)")
+    audio = {t: [ci.findtext("name") for ci in cis] for (k, t), cis in items.items() if k == "audio"}
+    assert audio == {1: ["C0005.MP4"], 2: ["251004_101500_Tr1.WAV"], 3: ["251004_101500_TrLR.WAV"]}
     # stringout: 3 clips, cam audio on A1-2, each sequence's external audio on the tracks below
     _, items = _clipitems(root, "All Synced Clips")
-    assert len(items[("video", 1)]) == 3
+    assert len(items[("video", 1)]) == 4

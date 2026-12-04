@@ -42,6 +42,11 @@ def test_matches_and_offsets(shoot, analysis):
             # AAC encoder priming can shift by a fraction of a ms; well within a frame
             assert groups[video][audio]["offset"] == pytest.approx(offset, abs=0.003), (video, audio)
     assert {Path(u["file"]).name for u in got["unmatched_video"]} == expected["unmatched_video"]
+    reasons = {Path(u["file"]).name: u["reason"] for u in got["unmatched_video"]}
+    assert "silent" in reasons["C0006_SILENTCAM.MP4"]
+    take = groups["C0005.MP4"]
+    assert take["251004_101500/251004_101500_Tr2.WAV"]["silent"]  # joined via its take
+    assert sum(a["linked_to"] is None for a in take.values()) == 1  # one take, matched once
     assert {u["file"] for u in got["unmatched_audio"]} == expected["unmatched_audio"]
 
 
@@ -57,7 +62,10 @@ def test_organize_copies_without_touching_sources(shoot, analysis, tmp_path):
     assert (run_dir / "C0001 (2)" / "C0001.MP4").exists()  # duplicate name disambiguated
     assert (run_dir / "C0002" / "ZOOM0002.mp3").exists()
     assert {p.name for p in (run_dir / NO_MATCH_DIR / "Video").iterdir()} == \
-        {"C0003.MP4", "C0004_NOAUDIO.MP4"}
+        {"C0003.MP4", "C0004_NOAUDIO.MP4", "C0006_SILENTCAM.MP4"}
+    assert sorted(p.name for p in (run_dir / "C0005").iterdir()) == [
+        "251004_101500_Tr1.WAV", "251004_101500_Tr2.WAV", "251004_101500_TrLR.WAV",
+        "C0005.MP4", "sync_info.json"]
     assert {p.name for p in (run_dir / NO_MATCH_DIR / "Audio").iterdir()} == {"ROOMTONE.WAV"}
     assert (run_dir / "sync_report.csv").exists()
     assert not list(run_dir.rglob("*.partial"))
@@ -67,3 +75,17 @@ def test_output_inside_source_is_rejected(shoot, analysis):
     root, _ = shoot
     with pytest.raises(ValueError):
         organize(analysis, root / "Video" / "out")
+
+
+def test_organize_reports_byte_level_progress(analysis, tmp_path, monkeypatch):
+    import footage_reconciler.organize as org
+    monkeypatch.setattr(org, "COPY_CHUNK", 64 * 1024)  # several chunks per test file
+    events = []
+    org.organize(analysis, tmp_path, progress=lambda *a, **k: events.append((a, k)))
+    copy = [(a[1], a[2], k) for a, k in events if a[0] == "copy"]
+    done = [d for d, _, _ in copy]
+    assert done == sorted(done)                       # never goes backwards
+    assert copy[-1][0] == copy[-1][1] > 0             # finishes at 100% of bytes
+    assert len(copy) > 2 * copy[-1][2]["files_total"]  # updates within files, not just between
+    assert copy[-1][2]["files_done"] == copy[-1][2]["files_total"] == 16
+    assert [a[0] for a, _ in events if a[0] != "copy"] == ["reports", "xml"]

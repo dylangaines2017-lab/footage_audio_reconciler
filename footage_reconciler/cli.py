@@ -9,7 +9,10 @@ from .organize import organize, plan
 from .pipeline import DEFAULT_THRESHOLD, analyze
 
 
-def _progress(stage: str, done: int, total: int, msg: str) -> None:
+def _progress(stage: str, done: int, total: int, msg: str, **info) -> None:
+    if stage == "copy" and total:
+        msg = f"{info.get('files_done', 0)}/{info.get('files_total', 0)} files, " \
+              f"{done / 1e9:.2f}/{total / 1e9:.2f} GB  {msg}"
     pct = f"{100 * done / total:5.1f}%" if total else "      "
     sys.stderr.write(f"\r[{stage:<11}] {pct} {msg[:70]:<70}")
     sys.stderr.flush()
@@ -31,8 +34,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-t", "--threshold", type=float, default=DEFAULT_THRESHOLD,
                    help=f"minimum match confidence (default {DEFAULT_THRESHOLD:g})")
     p.add_argument("--best-only", action="store_true",
-                   help="keep only the single best audio file per video "
-                        "(default keeps every audio file that matches, e.g. boom + lav)")
+                   help="keep only the best-matching recording (take) per video "
+                        "(default keeps every recording that matches, e.g. boom + lav recorders)")
     p.add_argument("--no-recursive", action="store_true", help="don't look in sub-folders")
     p.add_argument("--dry-run", action="store_true", help="analyse and show the plan, copy nothing")
     p.add_argument("--no-xml", action="store_true", help="don't write the Premiere Pro XML")
@@ -54,8 +57,10 @@ def main(argv: list[str] | None = None) -> int:
         ms = analysis.matches.get(v.path)
         if ms:
             for m in ms:
+                extra = " (same take)" if m.linked_to else ""
+                extra += " (silent)" if m.silent else ""
                 print(f"  MATCH  {v.name}  <->  {m.audio.name}   offset {m.result.offset:+.3f}s  "
-                      f"confidence {m.result.confidence:.1f}")
+                      f"confidence {m.result.confidence:.1f}{extra}")
         else:
             print(f"  ----   {v.name}  ({analysis.reasons.get(v.path, 'no match')})")
     for a in analysis.unmatched_audios:

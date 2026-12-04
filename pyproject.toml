@@ -21,3 +21,8 @@ packages = ["footage_reconciler"]
 
 [tool.setuptools.package-data]
 footage_reconciler = ["static/*.html"]
+
+[tool.pytest.ini_options]
+# Each run builds a ~70 MB synthetic shoot; don't let old runs pile up on disk.
+tmp_path_retention_count = 1
+tmp_path_retention_policy = "failed"

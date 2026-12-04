@@ -24,13 +24,15 @@ class Job:
         self.kind = ""
         self.stage = self.message = self.error = ""
         self.done = self.total = 0
+        self.details: dict = {}
         self.analysis: Analysis | None = None
         self.result: dict | None = None
         self.run_dir: Path | None = None
 
-    def progress(self, stage: str, done: int, total: int, message: str) -> None:
+    def progress(self, stage: str, done: int, total: int, message: str, **details) -> None:
         with self.lock:
             self.stage, self.done, self.total, self.message = stage, done, total, message
+            self.details = details
 
     def start(self, kind: str, fn) -> bool:
         with self.lock:
@@ -38,6 +40,7 @@ class Job:
                 return False
             self.state, self.kind, self.error = "running", kind, ""
             self.stage, self.done, self.total, self.message = kind, 0, 0, "Starting…"
+            self.details = {}
 
         def run() -> None:
             try:
@@ -57,7 +60,7 @@ class Job:
             return {
                 "state": self.state, "kind": self.kind, "stage": self.stage,
                 "done": self.done, "total": self.total, "message": self.message,
-                "error": self.error, "result": self.result,
+                "error": self.error, "result": self.result, "details": self.details,
                 "run_dir": str(self.run_dir) if self.run_dir else None,
             }
 

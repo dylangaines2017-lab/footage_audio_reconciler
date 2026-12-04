@@ -2,21 +2,42 @@
 from __future__ import annotations
 
 import os
+import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
 from .media import AUDIO_EXTS, VIDEO_EXTS, MediaFile, probe, require_ffmpeg, scan_folder
-from .sync import SyncResult, coarse_sync, extract_features, refine_sync
+from .sync import (SyncResult, coarse_sync, extract_features_and_level, is_dual_mono,
+                   refine_sync)
 
 DEFAULT_THRESHOLD = 9.0
+# The best alignment must beat the best alignment at any *other* offset by this
+# factor. On real footage, true matches scored 4.5-30x and false ones at most 1.6x.
+MIN_DISTINCTNESS = 2.5
+# Audio quieter than this on average is treated as silent: an unused recorder
+# input, or a camera whose microphone was off.
+SILENT_DB = -60.0
+# Two files of one multi-track take may differ in length by at most this much.
+TAKE_DURATION_TOLERANCE = 1.0
 
-# progress(stage, done, total, message)
+# Multi-track recorders (Zoom, Tascam, Sound Devices, ...) write one file per
+# input for each take, e.g. 101026_121548_Tr1.WAV / _Tr2.WAV / _TrLR.WAV. The
+# files of a take are sample-aligned, so they share one sync offset.
+_TAKE_SUFFIX = re.compile(
+    r"^(?P<take>.+?)[_-](?:Tr\d+|TrLR|TrMic|Tr[LR]|LR|MS|Mic|Ch\d+|[LR])$", re.IGNORECASE)
+
+
+def take_key(mf: MediaFile) -> tuple[Path, str]:
+    m = _TAKE_SUFFIX.match(mf.path.stem)
+    return mf.path.parent, (m.group("take") if m else mf.path.stem)
+
+# progress(stage, done, total, message, **details)
 ProgressFn = Callable[[str, int, int, str], None]
 
 
-def _noop(*_a) -> None:
+def _noop(*_a, **_k) -> None:
     pass
 
 
@@ -24,6 +45,11 @@ def _noop(*_a) -> None:
 class Match:
     audio: MediaFile
     result: SyncResult
+    linked_to: str | None = None  # set when included as another track of a matched take
+
+    @property
+    def silent(self) -> bool:
+        return self.audio.level_db is not None and self.audio.level_db < SILENT_DB
 
 
 @dataclass
@@ -73,6 +99,9 @@ class Analysis:
                             "distinctness": round(min(m.result.distinctness, 99.0), 2),
                             "overlap": round(m.result.overlap, 2),
                             "refined": m.result.refined,
+                            "linked_to": m.linked_to,
+                            "silent": m.silent,
+                            "level_db": None if m.audio.level_db is None else round(m.audio.level_db, 1),
                         }
                         for m in self.matches[v.path]
                     ],
@@ -124,7 +153,7 @@ def analyze(video_dir: Path, audio_dir: Path, *, threshold: float = DEFAULT_THRE
             mf.error = "no audio track"
             return mf
         try:
-            mf.features = extract_features(p)
+            mf.features, mf.level_db = extract_features_and_level(p)
         except Exception as e:  # noqa: BLE001 - report, keep going
             mf.error = f"could not decode audio: {e}"
         return mf
@@ -145,35 +174,58 @@ def analyze(video_dir: Path, audio_dir: Path, *, threshold: float = DEFAULT_THRE
     audios = [f for f in files if f.kind == "audio"]
     analysis = Analysis(video_dir, audio_dir, videos, audios, reasons=reasons, threshold=threshold)
 
-    usable_v = [v for v in videos if v.features is not None and len(v.features)]
-    usable_a = [a for a in audios if a.features is not None and len(a.features)]
+    for v in videos:
+        if v.level_db is not None and v.level_db < SILENT_DB:
+            reasons[v.path] = (f"camera audio is silent ({v.level_db:.0f} dB), "
+                               "so there is nothing to sync against")
+    usable_v = [v for v in videos if v.features is not None and len(v.features)
+                and v.path not in reasons]
+    # silent recorder tracks can't be matched themselves; they still join their take below
+    usable_a = [a for a in audios if a.features is not None and len(a.features)
+                and (a.level_db is None or a.level_db >= SILENT_DB)]
     total = len(usable_v) * len(usable_a)
     done = 0
 
-    def compare(v: MediaFile) -> tuple[MediaFile, list[Match], float]:
-        found, best_conf = [], 0.0
+    takes: dict[tuple[Path, str], list[MediaFile]] = {}
+    for a in audios:
+        if a.error is None:
+            takes.setdefault(take_key(a), []).append(a)
+
+    def compare(v: MediaFile) -> tuple[MediaFile, list[Match], Match | None]:
+        best_per_take: dict[tuple[Path, str], Match] = {}
+        best_any: Match | None = None
         for a in usable_a:
             r = coarse_sync(v.features, a.features)
             if r is None:
                 continue
-            best_conf = max(best_conf, r.confidence)
-            if r.confidence >= threshold:
-                found.append(Match(a, r))
-        found.sort(key=lambda m: m.result.confidence, reverse=True)
+            if best_any is None or r.confidence > best_any.result.confidence:
+                best_any = Match(a, r)
+            if r.confidence < threshold or r.distinctness < MIN_DISTINCTNESS:
+                continue
+            k = take_key(a)
+            if k not in best_per_take or r.confidence > best_per_take[k].result.confidence:
+                best_per_take[k] = Match(a, r)
+        found = sorted(best_per_take.values(), key=lambda m: m.result.confidence, reverse=True)
         if best_only:
             found = found[:1]
-        return v, found, best_conf
+        return v, found, best_any
 
     with ThreadPoolExecutor(workers) as pool:
         for fut in as_completed([pool.submit(compare, v) for v in usable_v]):
-            v, found, best_conf = fut.result()
+            v, found, best_any = fut.result()
             done += len(usable_a)
             progress("match", done, total, f"Comparing: {v.name}")
             if found:
                 analysis.matches[v.path] = found
+            elif best_any and best_any.result.confidence >= threshold:
+                reasons[v.path] = (f"no clear match: best candidate {best_any.audio.name} fits "
+                                   f"about as well at other offsets "
+                                   f"({best_any.result.distinctness:.1f}x < {MIN_DISTINCTNESS:g}x)")
             else:
-                reasons[v.path] = f"no audio matched (best confidence {best_conf:.1f} < {threshold:g})"
+                conf = best_any.result.confidence if best_any else 0.0
+                reasons[v.path] = f"no audio matched (best confidence {conf:.1f} < {threshold:g})"
 
+    # Fine-tune once per matched take (the take's best-matching file)...
     to_refine = [(v, m) for v in usable_v for m in analysis.matches.get(v.path, [])]
 
     def refine(v: MediaFile, m: Match) -> None:
@@ -184,6 +236,26 @@ def analyze(video_dir: Path, audio_dir: Path, *, threshold: float = DEFAULT_THRE
         for i, fut in enumerate(as_completed(futs), 1):
             fut.result()
             progress("refine", i, len(futs), "Fine-tuning sync offsets…")
+
+    # ...then bring in the take's other tracks at the same offset, in name order.
+    for v_path, leaders in analysis.matches.items():
+        expanded: list[Match] = []
+        for lead in leaders:
+            members = [a for a in takes.get(take_key(lead.audio), [lead.audio])
+                       if a is lead.audio
+                       or abs(a.duration - lead.audio.duration) <= TAKE_DURATION_TOLERANCE]
+            for a in sorted(members, key=lambda a: a.name.lower()):
+                expanded.append(lead if a is lead.audio
+                                else Match(a, lead.result, linked_to=lead.audio.name))
+        analysis.matches[v_path] = expanded
+
+    # Stereo files with identical channels only need one timeline track.
+    used = {v.path: v for v in videos if v.path in analysis.matches}
+    used.update({m.audio.path: m.audio for ms in analysis.matches.values() for m in ms})
+    stereo = [mf for mf in used.values() if mf.audio_channels == 2]
+    with ThreadPoolExecutor(workers) as pool:
+        for mf, dual in zip(stereo, pool.map(lambda mf: is_dual_mono(mf.path), stereo)):
+            mf.dual_mono = dual
 
     for a in analysis.unmatched_audios:
         reasons.setdefault(a.path, "did not match any video")

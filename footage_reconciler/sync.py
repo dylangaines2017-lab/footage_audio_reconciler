@@ -24,7 +24,7 @@ FPS = FEATURE_SR / HOP
 NFFT = 512
 N_BANDS = 8
 REFINE_SR = 16000
-REFINE_MARGIN = 0.06      # seconds either side of the coarse offset to search
+REFINE_MARGIN = 0.25      # seconds either side of the coarse offset to search
 REFINE_WINDOW = 20.0      # seconds of audio used for fine refinement
 
 _window = np.hanning(NFFT).astype(np.float32)
@@ -59,6 +59,38 @@ def compute_features(signal: np.ndarray) -> np.ndarray:
 
 def extract_features(path: Path) -> np.ndarray:
     return compute_features(decode_audio(path, FEATURE_SR))
+
+
+def loudness_db(signal: np.ndarray) -> float:
+    """Average loudness in dBFS (RMS)."""
+    if not len(signal):
+        return -200.0
+    return float(10 * np.log10(np.mean(np.square(signal, dtype=np.float64)) + 1e-20))
+
+
+def extract_features_and_level(path: Path) -> tuple[np.ndarray, float]:
+    signal = decode_audio(path, FEATURE_SR)
+    return compute_features(signal), loudness_db(signal)
+
+
+def is_dual_mono(path: Path, seconds: float = 60.0) -> bool:
+    """True when a stereo file carries the same signal on both channels (common for
+    recorder "LR" mix files and some cameras): it then needs one track, not two."""
+    import subprocess
+    proc = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-t", f"{seconds}", "-map", "0:a:0",
+         "-ar", str(FEATURE_SR), "-f", "f32le", "-acodec", "pcm_f32le", "pipe:1"],
+        capture_output=True, stdin=subprocess.DEVNULL)
+    x = np.frombuffer(proc.stdout, np.float32)
+    if proc.returncode or len(x) < 2 * FEATURE_SR or len(x) % 2:
+        return False
+    left, right = x[0::2].astype(np.float64), x[1::2].astype(np.float64)
+    if np.allclose(left, right, atol=1e-4):
+        return True
+    if left.std() < 1e-6 or right.std() < 1e-6:
+        return False
+    return bool(np.corrcoef(left, right)[0, 1] > 0.999
+                and abs(loudness_db(left) - loudness_db(right)) < 0.5)
 
 
 @dataclass
@@ -118,8 +150,10 @@ def _gcc_phat(ref: np.ndarray, search: np.ndarray, max_lag: int) -> tuple[int, f
     n = 1 << int(np.ceil(np.log2(len(ref) + len(search))))
     r = np.fft.rfft(search, n) * np.conj(np.fft.rfft(ref, n))
     r /= np.abs(r) + 1e-12
-    cc = np.fft.irfft(r, n)[: max_lag + 1]
-    lag = int(np.argmax(cc))
+    cc = np.fft.irfft(r, n)
+    lag = int(np.argmax(cc[: max_lag + 1]))
+    # Measure the noise floor over *all* lags, not just the narrow search window:
+    # real room audio smears the peak over a few ms, which inflates a local median.
     noise = np.median(np.abs(cc)) + 1e-12
     return lag, float(cc[lag] / noise)
 

@@ -141,17 +141,19 @@ def _layout_clip(video: MediaFile, matches: list[Match], rate: Rate, offset: int
     fps = rate.fps
     length = _frames_total(video, rate)
     items = [_Item(video, video.path, "video", 1, offset, offset + length, 0, length, group=group)]
-    for ch in range(1, min(video.audio_channels, cam_tracks) + 1):
+    for ch in range(1, min(video.track_channels if video.audio_channels else 0, cam_tracks) + 1):
         items.append(_Item(video, video.path, "audio", ch, offset, offset + length, 0, length,
                            channel=ch, enabled=not mute_camera, group=group))
 
     track = cam_tracks
     for m in matches:
+        if m.silent:  # e.g. an unused recorder input: copied with its take, kept off the timeline
+            continue
         audio, off = m.audio, m.result.offset  # video t=0 is at `off` seconds in the audio
         # first/last whole sequence frame where the audio file has sound
         first = max(0, math.ceil(-off * fps - 1e-6))
         last = min(length, math.floor((audio.duration - off) * fps + 1e-6))
-        channels = max(1, audio.audio_channels)
+        channels = audio.track_channels
         if last - first >= 1:
             src_in = first / fps + off          # exact source time at the first frame
             src_out = last / fps + off
@@ -176,7 +178,7 @@ def _doc_order(it: _Item) -> tuple:
 def _sequence(doc: _Doc, parent: ET.Element, name: str, rate: Rate,
               clips: list[tuple[MediaFile, list[Match]]], mute_camera: bool,
               gap_frames: int = 0) -> None:
-    cam_tracks = max((v.audio_channels for v, _ in clips), default=0)
+    cam_tracks = max((v.track_channels for v, _ in clips if v.audio_channels), default=0)
     items: list[_Item] = []
     pos = 0
     for g, (video, matches) in enumerate(clips, 1):

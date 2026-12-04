@@ -50,6 +50,13 @@ class MediaFile:
     height: int | None = None
     audio_channels: int = 0
     sample_rate: int = 48000
+    level_db: float | None = None     # average loudness of the first audio track (dBFS)
+    dual_mono: bool = False           # stereo file whose two channels are identical
+
+    @property
+    def track_channels(self) -> int:
+        """How many timeline tracks this file's audio needs."""
+        return 1 if self.dual_mono else max(1, self.audio_channels)
     # populated by the analysis step
     features: np.ndarray | None = field(default=None, repr=False)
 
