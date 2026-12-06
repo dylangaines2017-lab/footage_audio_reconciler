@@ -99,6 +99,7 @@ class _Item:
     in_ticks: int | None = None
     out_ticks: int | None = None
     enabled: bool = True
+    stereo: bool = False  # one item carrying both channels, on a stereo track
     group: int = 0     # items with the same group are linked together
     id: str = ""
     clipindex: int = 0
@@ -149,15 +150,26 @@ def _frames_total(mf: MediaFile, rate: Rate) -> int:
     return max(1, int(round(mf.duration * rate.fps)))
 
 
+def _tracks_for(mf: MediaFile, stereo_tracks: bool) -> int:
+    """Timeline tracks a file's audio takes up."""
+    if not mf.audio_channels:
+        return 0
+    if stereo_tracks and mf.audio_channels == 2:
+        return 1  # one stereo track
+    return mf.track_channels  # one mono track per (distinct) channel
+
+
 def _layout_clip(video: MediaFile, matches: list[Match], rate: Rate, offset: int, group: int,
-                 cam_tracks: int, mute_camera: bool) -> tuple[list[_Item], int]:
+                 cam_tracks: int, mute_camera: bool,
+                 stereo_tracks: bool = False) -> tuple[list[_Item], int]:
     """Place one synced clip at sequence frame `offset`. Returns (items, length in frames)."""
     fps = rate.fps
     length = _frames_total(video, rate)
     items = [_Item(video, video.path, "video", 1, offset, offset + length, 0, length, group=group)]
-    for ch in range(1, min(video.track_channels if video.audio_channels else 0, cam_tracks) + 1):
+    cam_stereo = stereo_tracks and video.audio_channels == 2
+    for ch in range(1, min(_tracks_for(video, stereo_tracks), cam_tracks) + 1):
         items.append(_Item(video, video.path, "audio", ch, offset, offset + length, 0, length,
-                           channel=ch, enabled=not mute_camera, group=group))
+                           channel=ch, enabled=not mute_camera, stereo=cam_stereo, group=group))
 
     track = cam_tracks
     for m in matches:
@@ -167,7 +179,8 @@ def _layout_clip(video: MediaFile, matches: list[Match], rate: Rate, offset: int
         # first/last whole sequence frame where the audio file has sound
         first = max(0, math.ceil(-off * fps - 1e-6))
         last = min(length, math.floor((audio.duration - off) * fps + 1e-6))
-        channels = audio.track_channels
+        channels = _tracks_for(audio, stereo_tracks)
+        stereo = stereo_tracks and audio.audio_channels == 2
         if last - first >= 1:
             src_in = first / fps + off          # exact source time at the first frame
             src_out = last / fps + off
@@ -177,7 +190,8 @@ def _layout_clip(video: MediaFile, matches: list[Match], rate: Rate, offset: int
                     audio, video.path, "audio", track + ch, offset + first, offset + last,
                     in_f, in_f + (last - first), channel=ch,
                     in_ticks=int(round(src_in * TICKS_PER_SECOND)),
-                    out_ticks=int(round(src_out * TICKS_PER_SECOND)), group=group))
+                    out_ticks=int(round(src_out * TICKS_PER_SECOND)), stereo=stereo,
+                    group=group))
         track += channels
     return items, length
 
@@ -191,12 +205,14 @@ def _doc_order(it: _Item) -> tuple:
 
 def _sequence(doc: _Doc, parent: ET.Element, name: str, rate: Rate,
               clips: list[tuple[MediaFile, list[Match]]], mute_camera: bool,
-              gap_frames: int = 0) -> None:
-    cam_tracks = max((v.track_channels for v, _ in clips if v.audio_channels), default=0)
+              gap_frames: int = 0, stereo_tracks: bool = False,
+              scene_take: dict | None = None) -> None:
+    cam_tracks = max((_tracks_for(v, stereo_tracks) for v, _ in clips), default=0)
     items: list[_Item] = []
     pos = 0
     for g, (video, matches) in enumerate(clips, 1):
-        clip_items, length = _layout_clip(video, matches, rate, pos, g, cam_tracks, mute_camera)
+        clip_items, length = _layout_clip(video, matches, rate, pos, g, cam_tracks, mute_camera,
+                                          stereo_tracks)
         items += clip_items
         pos += length + gap_frames
     duration = pos - gap_frames if clips else 0
@@ -243,10 +259,16 @@ def _sequence(doc: _Doc, parent: ET.Element, name: str, rate: Rate,
 
     n_audio_tracks = max((i.track for i in items if i.kind == "audio"), default=0)
     tracks = {("video", 1): _sub(video_el, "track")}
+    stereo_on = {i.track for i in items if i.kind == "audio" and i.stereo}
     for t in range(1, n_audio_tracks + 1):
-        tr = _sub(audio_el, "track")
+        if stereo_tracks:
+            # Premiere's own attribute for the track type (other apps ignore it)
+            tr = _sub(audio_el, "track", premiereTrackType="Stereo" if t in stereo_on else "Mono")
+        else:
+            tr = _sub(audio_el, "track")
         tracks[("audio", t)] = tr
-        _sub(tr, "outputchannelindex", 1 if t % 2 else 2)
+        if t not in stereo_on:
+            _sub(tr, "outputchannelindex", 1 if t % 2 else 2)
 
     for it in sorted(items, key=_doc_order):
         ci = _sub(tracks[(it.kind, it.track)], "clipitem", id=it.id)
@@ -266,6 +288,14 @@ def _sequence(doc: _Doc, parent: ET.Element, name: str, rate: Rate,
             st = _sub(ci, "sourcetrack")
             _sub(st, "mediatype", "audio")
             _sub(st, "trackindex", it.channel)
+        st_info = (scene_take or {}).get(it.owner)
+        if st_info:  # shows in Premiere's Scene and Shot/Take metadata columns
+            log = _sub(ci, "logginginfo")
+            _sub(log, "description", "")
+            _sub(log, "scene", st_info[0])
+            _sub(log, "shottake", st_info[1] or "")
+            _sub(log, "lognote", "")
+            _sub(log, "good", "")
         for other in sorted(by_group[it.group], key=lambda i: (i.kind != "video", i.track)):
             ln = _sub(ci, "link")
             _sub(ln, "linkclipref", other.id)
@@ -275,10 +305,14 @@ def _sequence(doc: _Doc, parent: ET.Element, name: str, rate: Rate,
 
 
 def build_xml(analysis: Analysis, paths: dict[tuple[Path, Path], Path], project_name: str,
-              mute_camera: bool = False) -> bytes:
+              mute_camera: bool = False, stereo_tracks: bool = False,
+              scene_take: dict[Path, tuple[str, str | None] | None] | None = None) -> bytes:
     """`paths` maps (video clip, source file) to the copy the XML should point at,
     so each clip uses the files copied into its own folder. Files not in the map
-    are referenced at their original location."""
+    are referenced at their original location.
+
+    stereo_tracks: put each stereo file on one stereo track instead of one mono
+    track per channel. scene_take: {video: (scene, take)} written as clip metadata."""
     clips = [(v, analysis.matches[v.path]) for v in analysis.videos if analysis.matches.get(v.path)]
     doc = _Doc(paths)
     root = ET.Element("xmeml", version="4")
@@ -295,7 +329,7 @@ def build_xml(analysis: Analysis, paths: dict[tuple[Path, Path], Path], project_
             dest_name = dest.parent.name if dest else v.path.stem
             label = "clock sync - check" if any(m.method == "clock" for m in ms) else "synced"
             _sequence(doc, bin_children, f"{dest_name} ({label})", Rate.nearest(v.fps), [(v, ms)],
-                      mute_camera)
+                      mute_camera, stereo_tracks=stereo_tracks, scene_take=scene_take)
 
         by_rate: dict[Rate, list] = {}
         for v, ms in clips:
@@ -303,7 +337,8 @@ def build_xml(analysis: Analysis, paths: dict[tuple[Path, Path], Path], project_
         for rate, group in sorted(by_rate.items(), key=lambda kv: -len(kv[1])):
             suffix = f" ({rate.label} fps)" if len(by_rate) > 1 else ""
             _sequence(doc, children, f"All Synced Clips{suffix}", rate, group, mute_camera,
-                      gap_frames=int(round(rate.fps)))  # 1 s gap between clips
+                      gap_frames=int(round(rate.fps)),  # 1 s gap between clips
+                      stereo_tracks=stereo_tracks, scene_take=scene_take)
 
     ET.indent(root)
     body = ET.tostring(root, encoding="unicode")

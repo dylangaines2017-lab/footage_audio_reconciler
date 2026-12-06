@@ -244,12 +244,34 @@ click **Analyze** again.
 1. **Output folder:** choose where the new folder should be created. This is filled in for you
    (the folder that contains your video folder), but you can click **Browse…** to choose a
    different one. An external drive with plenty of space is a good choice.
-2. **Create Premiere Pro XML with synced sequences:** leave this ticked if you edit in Premiere
+2. **Name clip folders by:**
+   - **Clip name** (the default): folders are named after the video clip, e.g. `A7s30360`.
+   - **Scene & take from the sound recorder:** folders, and the sequences in Premiere, are named
+     like `Sc12 Tk3 - A7s30360`. This uses the scene and take the sound recordist typed into
+     the recorder, which most professional recorders (Sound Devices, Zoom, Tascam) save inside each
+     sound file. It only works if a scene was actually entered on the recorder. Many recorders
+     otherwise use the date and time as the scene name, and the app ignores that. After you click
+     **Analyze**, a note under this option tells you how many clips have a scene and take. Clips
+     without one keep their clip name. In the review table, the scene and take appear under each
+     clip's name.
+3. **Recorder audio:** how the sound files are written into each clip folder.
+   - **Original** (the default): copied exactly as recorded.
+   - **Mono:** one mono file per microphone. Stereo files are split into two files ending `_L`
+     and `_R`. A stereo file whose left and right are identical (like a Zoom `TrLR` mix) becomes a
+     single mono file. In Premiere, each one gets its own mono track.
+   - **Stereo:** every file is stereo. A mono file gets the same sound on both sides. In Premiere,
+     each file sits on one stereo track.
+
+   Only the copies change; your original sound files are never touched. Timing, sample rate and
+   quality stay exactly the same, so sync isn't affected, and the recorder's timestamps and scene
+   and take notes are kept in the new files. Camera clips, and sound files that matched no clip
+   (in `_No Match`), are always copied unchanged.
+4. **Create Premiere Pro XML with synced sequences:** leave this ticked if you edit in Premiere
    Pro (see [section 6](#6-opening-your-synced-clips-in-premiere-pro)).
-3. **Mute camera audio in those sequences:** tick this if you don't want to hear the camera's
+5. **Mute camera audio in those sequences:** tick this if you don't want to hear the camera's
    built-in mic in Premiere. The camera audio is still there, just switched off, so you can turn it
    back on.
-4. Click **Copy & group files**.
+6. Click **Copy & group files**.
 
 A progress tracker appears underneath and shows:
 - **the stage:** Copy files → Sync reports → Premiere XML;
@@ -430,6 +452,9 @@ That left 7 unmatched clips:
 - **Set the camera's date and time correctly.** The app doesn't need the clock to be *right*, only
   steady, since it works out the difference itself. But a correct clock makes clips easier to find
   when you're syncing by hand.
+- **Enter the scene and take on the sound recorder** if you want folders and Premiere
+  sequences named by scene and take. The app reads them from the sound files; it doesn't read
+  slates on camera.
 - **Keep each recorder take's files together.** Don't rename or separate them (e.g. `_Tr1`,
   `_Tr2`, `_TrLR`). The app recognises them as one take from their shared name.
 

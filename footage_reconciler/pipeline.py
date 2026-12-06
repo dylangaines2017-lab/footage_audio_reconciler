@@ -80,6 +80,13 @@ class Analysis:
         used = self.matched_audio
         return [a for a in self.audios if a.path not in used]
 
+    def scene_take(self, video: Path) -> tuple[str, str | None] | None:
+        """Scene and take of the recording matched to a clip, if set on the recorder."""
+        for m in self.matches.get(video, []):
+            if m.audio.scene:
+                return m.audio.scene, m.audio.take
+        return None
+
     def to_dict(self) -> dict:
         def rel(mf: MediaFile, root: Path) -> str:
             try:
@@ -96,6 +103,8 @@ class Analysis:
                 {
                     "video": rel(v, self.video_dir),
                     "duration": round(v.duration, 3),
+                    "scene": (self.scene_take(v.path) or (None, None))[0],
+                    "take": (self.scene_take(v.path) or (None, None))[1],
                     "audio": [
                         {
                             "file": rel(m.audio, self.audio_dir),

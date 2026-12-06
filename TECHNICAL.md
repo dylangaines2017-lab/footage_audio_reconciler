@@ -48,6 +48,8 @@ python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 | `--no-xml` | Don't write the Premiere Pro XML |
 | `--mute-camera-audio` | Disable the camera's scratch audio in the Premiere sequences |
 | `--no-clock-fallback` | Don't place clips with silent camera audio by the camera clock |
+| `--label {clip,scene-take}` | Name clip folders and sequences by clip name (default) or `Sc<scene> Tk<take> - <clip>` |
+| `--audio-format {original,mono,stereo}` | How matched recorder audio is written into clip folders (default: original) |
 | `-j, --workers` | Number of files processed in parallel |
 
 ## Output layout
@@ -138,6 +140,39 @@ On a real 49-clip shoot (Sony A7S III with whole-second creation times, Zoom H5s
 - placing each of the 38 sound-matched clips with the clock model, after leaving that clip out
   of the fit, chose the correct take 38/38 times;
 - the offset error was 0.5 s at the median, 1.1 s at the 90th percentile, and 1.9 s at worst.
+
+## Scene/take labels
+
+`media.read_scene_take` reads a WAV's `iXML` chunk (`<SCENE>`, `<TAKE>`), falling back to
+`[a-z]SCENE=` / `[a-z]TAKE=` lines in the `bext` description (Zoom `zSCENE`, Sound Devices
+`sSCENE`). It reads chunk headers only and seeks past `data`, including RF64 via `ds64`.
+Recorder placeholders count as "not set": a date-time scene (`101026_140517`) or one matching
+the file name. Numeric takes lose their leading zeros. A clip takes its scene/take from its first
+matched file that has one. When the label is `scene-take`, that names the folder and the
+sequence. Scene/take are always written to the reports and to each clipitem's `<logginginfo>`
+(`scene`, `shottake`), which Premiere shows as Scene and Shot.
+
+Reading slates from the picture (OCR of a clapperboard) is not implemented. Handwritten and
+moving slates are unreliable to read, and it would need a large OCR dependency.
+
+## Audio format (mono/stereo)
+
+These options apply only to matched recorder files written into clip folders; camera files and
+`_No Match` are always copied byte for byte. Conversion uses ffmpeg's `pan` filter, keeping the
+same sample rate and PCM codec (non-PCM sources become `pcm_s24le` WAV), so offsets are unchanged.
+Tests check this sample for sample. The `bext` fields are re-mapped from ffmpeg's demuxer names to
+its muxer names (`origination_date`, `time_reference`, …). The `iXML` chunk is appended with its
+`TRACK_LIST` removed. Output goes through a `.partial` file, with `-rf64 auto` for files over
+4 GB.
+
+- **mono:** a mono file is copied as is. A dual-mono stereo file becomes one channel. A true
+  stereo file is split into `_L`/`_R`, and more channels into `_Ch1…N`. Premiere gets one mono
+  track per file.
+- **stereo:** a mono file gets `c0` on both sides, and files with 2 or more channels are copied.
+  In the XML, each 2-channel file (camera included) is a single clipitem on a track with
+  `premiereTrackType="Stereo"`; other tracks are marked `"Mono"`. Premiere's own xmeml export uses
+  this attribute, and other apps ignore it. It has not been checked by importing into Premiere
+  itself.
 
 ## Premiere Pro XML (FCP7 xmeml v4)
 

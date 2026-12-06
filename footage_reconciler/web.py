@@ -207,15 +207,18 @@ class Handler(BaseHTTPRequestHandler):
             out = clean_path(body.get("output_dir"))
             if not out:
                 return self._json({"error": "Choose an output folder."}, 400)
+            label = str(body.get("label") or "clip")
+            audio_format = str(body.get("audio_format") or "original")
             try:
-                plan(JOB.analysis, Path(out))  # validate before starting
+                plan(JOB.analysis, Path(out), label=label, audio_format=audio_format)  # validate
             except ValueError as e:
                 return self._json({"error": str(e)}, 400)
 
             def work() -> None:
                 JOB.run_dir = organize(JOB.analysis, Path(out), progress=JOB.progress,
                                    premiere_xml=bool(body.get("premiere_xml", True)),
-                                   mute_camera_audio=bool(body.get("mute_camera_audio")))
+                                   mute_camera_audio=bool(body.get("mute_camera_audio")),
+                                   label=label, audio_format=audio_format)
 
             ok = JOB.start("organize", work)
             return self._json({"ok": ok} if ok else {"error": "A job is already running."}, 200 if ok else 409)
