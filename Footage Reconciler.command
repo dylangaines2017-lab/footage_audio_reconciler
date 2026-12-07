@@ -30,7 +30,7 @@ fi
 
 # One-time setup, which is redone automatically if it's missing or broken
 # (for example after this folder has been moved).
-if ! .venv/bin/python -c 'import numpy, ctranslate2, tokenizers, huggingface_hub' >/dev/null 2>&1; then
+if ! .venv/bin/python -c 'import numpy, ctranslate2, tokenizers, huggingface_hub, Vision, Quartz' >/dev/null 2>&1; then
   echo
   echo "Setting up for first use. This needs an internet connection and takes about a minute…"
   rm -rf .venv

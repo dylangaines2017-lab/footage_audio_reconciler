@@ -13,6 +13,9 @@ dependencies = [
     "ctranslate2>=4.0",
     "tokenizers>=0.15",
     "huggingface_hub>=0.20",
+    # reading slates on camera (Apple Vision text recognition, macOS only)
+    "pyobjc-framework-Vision>=10; sys_platform == 'darwin'",
+    "pyobjc-framework-Quartz>=10; sys_platform == 'darwin'",
 ]
 
 [project.optional-dependencies]

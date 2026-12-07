@@ -6,7 +6,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from footage_reconciler import slate
+from footage_reconciler import slate, slate_video
+from footage_reconciler.slate import Reading, combine, resolve_across_clips
 from footage_reconciler.organize import organize
 from footage_reconciler.pipeline import analyze
 from footage_reconciler.web import set_scene_take
@@ -78,5 +79,85 @@ def test_hears_a_spoken_slate(tmp_path):
     wav = tmp_path / "slate.wav"
     subprocess.run(["ffmpeg", "-v", "error", "-i", str(aiff), "-af", "adelay=4000,apad=pad_dur=20",
                     "-ar", "48000", str(wav)], check=True)
-    heard = slate.listen(slate.Listener(), wav, camera_start=slate.LEAD_IN + 2)
+    heard = slate.listen(slate.Listener(), wav, 2.0)
     assert (heard.scene, heard.take) == ("12A", "3"), heard
+
+
+def _r(source, scene=None, take=None, compact=()):
+    return Reading(source, scene, take, "", tuple(compact))
+
+
+@pytest.mark.parametrize("readings, expected", [
+    # all agree
+    ([_r("recorder", "T13", "7"), _r("camera mic", "T13", "7"), _r("slate", "T13", "7")],
+     ("T13", "7", ("recorder", "camera mic", "slate"))),
+    # the slate shows the letter the voices dropped
+    ([_r("recorder", "13", "7"), _r("slate", "T13")], ("T13", "7", ("recorder", "slate"))),
+    # the camera mic heard the letter, the recorder didn't
+    ([_r("recorder", "3", "1"), _r("camera mic", "T3", "1")], ("T3", "1", ("camera mic",))),
+    # a handwritten T read as 7
+    ([_r("recorder", "10", "1"), _r("slate", "710", "1")], ("T10", "1", ("recorder", "slate"))),
+    # only the slate is readable; the take comes from a run-together call "T32"
+    ([_r("camera mic", compact=["T32"]), _r("slate", "T3")], ("T3", "2", ("slate",))),
+    # where the voices disagree, the one the slate supports wins
+    ([_r("recorder", "Z1", "1"), _r("camera mic", "Z2", "1"), _r("slate", "Z2")],
+     ("Z2", "1", ("camera mic", "slate"))),
+    ([], (None, None, ())),
+])
+def test_combine(readings, expected):
+    sl = combine(readings)
+    assert (sl.scene, sl.take, sl.sources) == expected
+
+
+def test_resolve_across_clips():
+    clips = [([_r("recorder", "T14", "1")]),
+             ([_r("camera mic", "14", "2")]),                # neighbours say T14
+             ([_r("camera mic", compact=["M32"])]),          # M3 is a scene on this shoot
+             ([_r("recorder", "M3", "1")]),
+             ([_r("slate", "710")]),                         # T10 is a scene on this shoot
+             ([_r("recorder", "T10", "1")]),
+             ([_r("camera mic", compact=["Q57"])])]           # no Q scenes: leave blank
+    results = [(combine(rs), rs) for rs in clips]
+    resolve_across_clips(results)
+    got = [(sl.scene, sl.take, sl.guess) for sl, _ in results]
+    assert got == [("T14", "1", False), ("T14", "2", True), ("M3", "2", True), ("M3", "1", False),
+                   ("T10", None, True), ("T10", "1", False), (None, None, False)]
+
+
+def _slate_video(path: Path, scene: str, take: str) -> None:
+    """A 4 s clip of a printed slate, drawn with macOS's own graphics."""
+    import AppKit
+    W, H = 1280, 720
+    img = AppKit.NSImage.alloc().initWithSize_((W, H))
+    img.lockFocus()
+    AppKit.NSColor.whiteColor().set()
+    AppKit.NSBezierPath.fillRect_(((0, 0), (W, H)))
+    font = lambda size: {AppKit.NSFontAttributeName: AppKit.NSFont.systemFontOfSize_(size),  # noqa: E731
+                         AppKit.NSForegroundColorAttributeName: AppKit.NSColor.blackColor()}
+    for text, x, y, size in [("PROD.", 80, 600, 36), ("ROLL", 80, 500, 36), ("SCENE", 420, 500, 36),
+                             ("TAKE", 900, 500, 36), (scene, 430, 360, 110), (take, 930, 360, 110),
+                             ("DIRECTOR:", 80, 200, 36), ("CAMERA:", 80, 140, 36)]:
+        AppKit.NSString.stringWithString_(text).drawAtPoint_withAttributes_((x, y), font(size))
+    img.unlockFocus()
+    png = AppKit.NSBitmapImageRep.imageRepWithData_(img.TIFFRepresentation()) \
+        .representationUsingType_properties_(AppKit.NSBitmapImageFileTypePNG, None)
+    still = path.with_suffix(".png")
+    png.writeToFile_atomically_(str(still), True)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-loop", "1", "-i", str(still), "-t", "4",
+                    "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", str(path)],
+                   check=True)
+
+
+@pytest.mark.skipif(slate_video.available() is not None, reason="macOS text recognition needed")
+def test_reads_slate_on_camera(tmp_path):
+    clip = tmp_path / "C0100.MP4"
+    _slate_video(clip, "T13", "7")
+    r = slate_video.read_slate(clip)
+    assert (r.source, r.scene, r.take) == ("slate", "T13", "7"), r
+
+
+@pytest.mark.skipif(slate_video.available() is not None, reason="macOS text recognition needed")
+def test_no_slate_on_camera(shoot):  # noqa: F811
+    root, _ = shoot
+    r = slate_video.read_slate(root / "Video" / "C0002.MP4")
+    assert (r.scene, r.take) == (None, None)

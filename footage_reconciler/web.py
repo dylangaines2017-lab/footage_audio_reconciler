@@ -12,6 +12,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from . import slate_video
 from .organize import organize, plan
 from .pipeline import DEFAULT_THRESHOLD, Analysis, analyze
 
@@ -188,6 +189,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/defaults":
             return self._json({"threshold": DEFAULT_THRESHOLD,
                                "can_pick": SYSTEM in ("Darwin", "Windows"),
+                               "can_read_slate": slate_video.available() is None,
                                "file_manager": {"Darwin": "Finder", "Windows": "File Explorer"}
                                .get(SYSTEM, "file manager")})
         self._send(404, b"not found", "text/plain")
@@ -217,6 +219,7 @@ class Handler(BaseHTTPRequestHandler):
                             best_only=bool(body.get("best_only")),
                             recursive=bool(body.get("recursive", True)),
                             listen_slates=bool(body.get("listen_slates")),
+                            read_slates_on_camera=bool(body.get("read_slates_on_camera")),
                             progress=JOB.progress)
                 JOB.analysis, JOB.result = a, a.to_dict()
 

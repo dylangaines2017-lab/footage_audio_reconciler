@@ -170,7 +170,37 @@ UI) run after matching:
      `X-N`, and `X N mark`. The earliest match wins.
    - letters-only scenes need the word "scene", so "I take…" isn't read as a slate.
 
-On a real 42-clip shoot, 25 clips were labelled; most of the rest had no slate called.
+Each clip gets up to three readings:
+- **Recorder:** 30 s of the recorder file, from 18 s before the camera rolled.
+- **Camera mic:** the camera's own audio, 0–30 s, skipped if silent.
+- **Slate** ([`slate_video.py`](footage_reconciler/slate_video.py), macOS only,
+  `--read-slates-on-camera`): Apple Vision `VNRecognizeTextRequest` (accurate mode, no language
+  correction) on 2 frames per second over the first 15 s, scaled to a long side of 1920. The
+  handwriting under the printed SCENE and TAKE labels is taken as their values. Each value needs
+  two frames that agree (the most common reading wins). Reading stops 4 frames after the slate
+  leaves the shot.
+
+`slate.combine` picks the spoken reading in this order of preference: the one the written scene
+agrees with, then the more specific one ("T3" over "3"), then one with a take, then the recorder.
+The written scene then:
+- adds a letter the voices dropped ("13" → "T13");
+- corrects handwritten T read as 7 or 1 ("713" → T13) when the voices agree;
+- supplies a missing take, as does a run-together call ("T32" with scene T3 → take 2).
+
+`slate.resolve_across_clips` works on the clips in shooting order:
+- splits run-together calls using scenes found elsewhere on the shoot;
+- maps a slate-only "7xx" to Txx when that scene exists;
+- maps a digits-only scene to a lettered one when exactly one lettered version appears within
+  ±3 clips.
+
+These are flagged `guess` in the review table.
+
+On a real 42-clip shoot:
+- recorder only: 25 clips labelled;
+- with the camera mic and the slate on camera: 41, of which about 30 had two or three sources
+  agreeing.
+
+It takes about 10 s per clip on Apple silicon.
 
 **Precedence:** user edits in the review table (`Analysis.overrides`; an empty scene clears the
 label), then recorder metadata, then the spoken slate. Without ctranslate2, tokenizers or

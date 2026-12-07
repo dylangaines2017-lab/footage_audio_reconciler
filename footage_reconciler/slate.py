@@ -32,7 +32,26 @@ PROMPT = "Camera speeding, sound speeding. Scene 12A, take 3. Mark."
 class Slate:
     scene: str | None
     take: str | None
-    heard: str          # the words the slate was read from (or the start of the transcript)
+    heard: str          # what each source said, for the review table
+    guess: bool = False  # worked out from other clips rather than read directly: check it
+    sources: tuple[str, ...] = ()  # which sources support the label: recorder, camera mic, slate
+
+
+@dataclass
+class Reading:
+    """What one source said about a clip's slate."""
+    source: str                 # "recorder", "camera mic" or "slate"
+    scene: str | None
+    take: str | None
+    phrase: str                 # the words (or slate text) it came from
+    compact: tuple[str, ...] = ()  # run-together calls like "T32": scene T3 take 2, or T32?
+
+
+def norm_scene(scene: str | None) -> str | None:
+    """T-3, t 3 and T3 are the same scene."""
+    if not scene:
+        return None
+    return re.sub(r"[\s._-]+", "", scene.upper()) or None
 
 
 # ---------------------------------------------------------------------------
@@ -208,8 +227,128 @@ def decode_window(path: Path, start: float, seconds: float = WINDOW) -> np.ndarr
     return np.frombuffer(proc.stdout, np.float32)
 
 
-def listen(listener: Listener, audio_path: Path, camera_start: float) -> Slate:
-    """camera_start: where in the recording the camera started (the sync offset)."""
-    text = listener.transcribe(decode_window(audio_path, camera_start - LEAD_IN))
+# A slate said run together, e.g. "T32" or "C-2-3-3": letters then 2-4 digits
+_COMPACT = re.compile(r"\b([A-Z]{1,2})((?:-?\d){2,4})\b")
+
+
+def compact_calls(text: str) -> tuple[str, ...]:
+    """Run-together slate calls, which can't be split into scene and take on their own."""
+    return tuple(m.group(1) + m.group(2).replace("-", "") for m in _COMPACT.finditer(text))
+
+
+def read_transcript(source: str, text: str) -> Reading:
     scene, take, phrase = parse_slate(text)
-    return Slate(scene, take, phrase or (text[:80] + ("…" if len(text) > 80 else "")))
+    short = text[:80] + ("…" if len(text) > 80 else "")
+    return Reading(source, norm_scene(scene), take, phrase or short,
+                   () if scene else compact_calls(text))
+
+
+def listen(listener: Listener, audio_path: Path, start: float, source: str = "recorder") -> Reading:
+    """Transcribe 30 s of `audio_path` from `start` seconds and look for a slate."""
+    return read_transcript(source, listener.transcribe(decode_window(audio_path, start)))
+
+
+# ---------------------------------------------------------------------------
+# Combining sources, and using the other clips of the shoot
+
+
+def _describe(readings: list[Reading]) -> str:
+    return " · ".join(f"{r.source}: “{r.phrase}”" for r in readings if r.phrase)
+
+
+def combine(readings: list[Reading]) -> Slate:
+    """One clip's label from what the recorder, the camera mic and the slate said.
+
+    Spoken calls give the take most reliably; the written slate gives the exact
+    scene name (it shows "T13" when the call sounded like "13")."""
+    heard = _describe(readings)
+    spoken = [r for r in readings if r.scene and r.source != "slate"]
+    written = next((r for r in readings if r.source == "slate" and r.scene), None)
+    if not spoken and not written:
+        return Slate(None, None, heard)
+    if spoken:
+        def fullest(r: Reading) -> bool:  # "T3" beats "3" when both were heard
+            return not any(_letter_prefixed(o.scene, r.scene) for o in spoken)
+        # where the recorder and camera mic disagree, prefer the one the slate supports,
+        # then the most specific scene, then a full scene + take, then the recorder
+        best = max(spoken, key=lambda r: (bool(written and r.scene == written.scene),
+                                          fullest(r), bool(r.take), r.source == "recorder"))
+        scene, take = best.scene, best.take
+        sources = [r.source for r in spoken if (r.scene, r.take) == (scene, take)]
+        if written:
+            ws = written.scene
+            if ws == scene:
+                sources.append("slate")
+            elif _letter_prefixed(ws, scene):
+                scene = ws  # heard "13", slate says "T13"
+                sources.append("slate")
+            elif _misread_t(ws) in (scene, "T" + scene):
+                scene = "T" + scene.removeprefix("T")  # slate "713" is a handwritten T13
+                sources.append("slate")
+            if not take and written.take:
+                take = written.take
+        return Slate(scene, take or _take_from_calls(scene, readings), heard,
+                     sources=tuple(sources))
+    return Slate(written.scene, written.take or _take_from_calls(written.scene, readings), heard,
+                 sources=("slate",))
+
+
+def _letter_prefixed(full: str | None, short: str | None) -> bool:
+    """True for ("T13", "13"): the same scene with letters in front."""
+    return bool(full and short and full != short and full.endswith(short)
+                and full[: -len(short)].isalpha())
+
+
+def _misread_t(scene: str) -> str | None:
+    """A handwritten T is often read as 7 or 1: "713" may be T13."""
+    m = re.fullmatch(r"[71](\d{1,3}[A-Z]?)", scene or "")
+    return m.group(1) if m else None
+
+
+def _take_from_calls(scene: str, readings: list[Reading]) -> str | None:
+    """A run-together call like "T32" when the scene is known to be T3: take 2."""
+    for call in (c for r in readings for c in r.compact):
+        rest = call[len(scene):] if call.startswith(scene) else ""
+        if rest.isdigit() and 0 < int(rest) < 100:
+            return str(int(rest))
+    return None
+
+
+def resolve_across_clips(clips: list[tuple[Slate, list[Reading]]]) -> None:
+    """Use the rest of the shoot (clips in shooting order) to fill in unclear calls.
+
+    * A run-together call like "T32" is split using scene names found elsewhere:
+      if scene T3 exists, it's T3 take 2.
+    * A scene heard as "14" when the clips around it are "T14" becomes T14.
+    Both are marked as guesses for the user to check."""
+    known = {sl.scene for sl, _ in clips if sl.scene and not sl.guess}
+    for i, (sl, readings) in enumerate(clips):
+        if sl.scene:
+            continue
+        written = next((r.scene for r in readings if r.source == "slate" and r.scene), None)
+        options = set()
+        for call in (c for r in readings for c in r.compact):
+            letters = re.match(r"[A-Z]+", call).group(0)
+            digits = call[len(letters):]
+            for k in range(1, len(digits)):
+                scene, take = letters + digits[:k], digits[k:]
+                if (scene == written or (not written and scene in known)) and 0 < int(take) < 100:
+                    options.add((scene, str(int(take))))
+        if len(options) == 1:
+            sl.scene, sl.take = options.pop()
+            sl.guess = True
+    known = {sl.scene for sl, _ in clips if sl.scene and not sl.guess}
+    for sl, readings in clips:
+        # only the slate saw it, and it read "710": T10, if T10 is a scene on this shoot
+        rest = _misread_t(sl.scene) if sl.sources == ("slate",) else None
+        if rest and "T" + rest in known and sl.scene not in known - {sl.scene}:
+            sl.scene, sl.guess = "T" + rest, True
+            sl.take = sl.take or _take_from_calls(sl.scene, readings)
+    for i, (sl, readings) in enumerate(clips):
+        if not sl.scene or not sl.scene.isdigit() or "slate" in sl.sources:
+            continue
+        near = {o.scene for o, _ in clips[max(0, i - 3): i + 4] if o is not sl and o.scene}
+        fuller = {n for n in near if n.endswith(sl.scene) and n[: -len(sl.scene)].isalpha()}
+        if len(fuller) == 1:
+            sl.scene = fuller.pop()
+            sl.guess = True

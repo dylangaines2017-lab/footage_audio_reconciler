@@ -124,6 +124,9 @@ class Analysis:
                     "take": (self.scene_take(v.path) or (None, None))[1],
                     "scene_source": self._scene_take(v.path)[1],
                     "heard": self.slates[v.path].heard if v.path in self.slates else None,
+                    "guess": bool(self.slates.get(v.path) and self.slates[v.path].guess
+                                  and self._scene_take(v.path)[1] == "spoken"),
+                    "slate_sources": list(self.slates[v.path].sources) if v.path in self.slates else [],
                     "audio": [
                         {
                             "file": rel(m.audio, self.audio_dir),
@@ -164,6 +167,7 @@ def _check_dirs(video_dir: Path, audio_dir: Path) -> None:
 def analyze(video_dir: Path, audio_dir: Path, *, threshold: float = DEFAULT_THRESHOLD,
             best_only: bool = False, recursive: bool = True, workers: int | None = None,
             clock_fallback: bool = True, listen_slates: bool = False,
+            read_slates_on_camera: bool = False,
             progress: ProgressFn = _noop) -> Analysis:
     require_ffmpeg()
     video_dir, audio_dir = Path(video_dir).expanduser(), Path(audio_dir).expanduser()
@@ -297,8 +301,9 @@ def analyze(video_dir: Path, audio_dir: Path, *, threshold: float = DEFAULT_THRE
         for mf, dual in zip(stereo, pool.map(lambda mf: is_dual_mono(mf.path), stereo)):
             mf.dual_mono = dual
 
-    if listen_slates and analysis.matches:
-        _listen_for_slates(analysis, progress)
+    if (listen_slates or read_slates_on_camera) and analysis.matches:
+        _listen_for_slates(analysis, progress, listen=listen_slates,
+                           read_video=read_slates_on_camera)
 
     for a in analysis.unmatched_audios:
         reasons.setdefault(a.path, "did not match any video")
@@ -351,29 +356,61 @@ def _clock_fallback(analysis: Analysis, takes: dict[tuple[Path, str], list[Media
         del analysis.reasons[v.path]
 
 
-def _listen_for_slates(analysis: Analysis, progress: ProgressFn) -> None:
-    """Transcribe the start of each matched clip's recording and look for a spoken slate."""
-    from . import slate
+def _listen_for_slates(analysis: Analysis, progress: ProgressFn, *, listen: bool = True,
+                       read_video: bool = False) -> None:
+    """Find each matched clip's slate: listen to the start of the recorder file and of the
+    camera's own audio, optionally read the slate written on camera, then use the
+    whole shoot to fill in unclear calls."""
+    from . import slate, slate_video
 
-    problem = slate.available()
-    if problem:
-        analysis.slate_note = f"Didn't listen for slates: {problem}."
+    notes = []
+    listener = None
+    if listen:
+        problem = slate.available()
+        if problem:
+            notes.append(f"Didn't listen for slates: {problem}.")
+        else:
+            progress("slate", 0, 1, "Loading speech recognition…")
+            try:
+                listener = slate.Listener(on_download=lambda: progress(
+                    "slate", 0, 1,
+                    f"Downloading the speech model (one time, about {slate.MODEL_SIZE_MB} MB)…"))
+            except Exception as e:  # noqa: BLE001 - e.g. offline on first use
+                notes.append(f"Didn't listen for slates: couldn't load the speech model ({e}).")
+    if read_video:
+        problem = slate_video.available()
+        if problem:
+            notes.append(f"Didn't read slates on camera: {problem}.")
+            read_video = False
+    analysis.slate_note = " ".join(notes) or None
+    if listener is None and not read_video:
         return
-    progress("slate", 0, 1, "Loading speech recognition…")
-    try:
-        listener = slate.Listener(on_download=lambda: progress(
-            "slate", 0, 1, f"Downloading the speech model (one time, about {slate.MODEL_SIZE_MB} MB)…"))
-    except Exception as e:  # noqa: BLE001 - e.g. offline on first use
-        analysis.slate_note = f"Didn't listen for slates: couldn't load the speech model ({e})."
-        return
-    clips = [v for v in analysis.videos if analysis.matches.get(v.path)]
+
+    # shooting order, so neighbouring takes can help each other
+    clips = sorted((v for v in analysis.videos if analysis.matches.get(v.path)),
+                   key=lambda v: (v.start_time if v.start_time is not None else 0, v.name))
+    results = []
     for i, v in enumerate(clips):
-        progress("slate", i, len(clips), f"Listening for slates: {v.name}")
-        audible = [m for m in analysis.matches[v.path] if not m.silent] or analysis.matches[v.path]
-        # the loudest file of the take is usually the clearest
-        m = max(audible, key=lambda m: m.audio.level_db if m.audio.level_db is not None else -200)
+        progress("slate", i, len(clips), f"Finding the slate: {v.name}")
+        readings: list[slate.Reading] = []
         try:
-            analysis.slates[v.path] = slate.listen(listener, m.audio.path, m.result.offset)
+            if listener is not None:
+                audible = [m for m in analysis.matches[v.path] if not m.silent] \
+                    or analysis.matches[v.path]
+                # the loudest file of the take is usually the clearest
+                m = max(audible, key=lambda m: m.audio.level_db if m.audio.level_db is not None
+                        else -200)
+                readings.append(slate.listen(listener, m.audio.path,
+                                             m.result.offset - slate.LEAD_IN, "recorder"))
+                # whoever calls the slate usually stands by the camera
+                if v.level_db is None or v.level_db >= SILENT_DB:
+                    readings.append(slate.listen(listener, v.path, 0.0, "camera mic"))
+            if read_video:
+                readings.append(slate_video.read_slate(v.path))
         except Exception as e:  # noqa: BLE001 - one bad file shouldn't stop the rest
-            analysis.slates[v.path] = Slate(None, None, f"(couldn't listen: {e})")
-    progress("slate", len(clips), len(clips), "Listening for slates done")
+            readings.append(slate.Reading("error", None, None, f"couldn't check: {e}"))
+        results.append((slate.combine(readings), readings))
+    slate.resolve_across_clips(results)
+    for v, (sl, _) in zip(clips, results):
+        analysis.slates[v.path] = sl
+    progress("slate", len(clips), len(clips), "Slates done")
