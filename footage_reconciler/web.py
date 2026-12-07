@@ -189,7 +189,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/defaults":
             return self._json({"threshold": DEFAULT_THRESHOLD,
                                "can_pick": SYSTEM in ("Darwin", "Windows"),
-                               "can_read_slate": slate_video.available() is None,
+                               "can_read_slate": any(r["problem"] is None
+                                                     for r in slate_video.describe()),
+                               "slate_readers": slate_video.describe(),
                                "file_manager": {"Darwin": "Finder", "Windows": "File Explorer"}
                                .get(SYSTEM, "file manager")})
         self._send(404, b"not found", "text/plain")
@@ -220,6 +222,7 @@ class Handler(BaseHTTPRequestHandler):
                             recursive=bool(body.get("recursive", True)),
                             listen_slates=bool(body.get("listen_slates")),
                             read_slates_on_camera=bool(body.get("read_slates_on_camera")),
+                            slate_reader=body.get("slate_reader") or None,
                             progress=JOB.progress)
                 JOB.analysis, JOB.result = a, a.to_dict()
 

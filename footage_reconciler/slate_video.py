@@ -1,5 +1,9 @@
-"""Read the slate (clapperboard) written on camera, using macOS's built-in text
-recognition (Apple Vision). Mac only; nothing leaves the computer.
+"""Read the slate (clapperboard) written on camera. Nothing leaves the computer.
+
+Three text readers can do the reading (one file each):
+  apple    - macOS's built-in reader (ocr_apple.py); the default on a Mac
+  windows  - Windows' built-in reader (ocr_windows.py); the default on Windows
+  rapidocr - RapidOCR (ocr_rapid.py); Windows, Mac or Linux, Python 3.14 or older
 
 Frames from the first seconds of the clip are read. On a slate, the words SCENE
 and TAKE are printed and the values are written by hand below them, so the
@@ -18,71 +22,73 @@ import subprocess
 import tempfile
 from collections import Counter
 from pathlib import Path
+from typing import Callable
 
+from . import ocr_apple, ocr_rapid, ocr_windows
 from .slate import Reading, norm_scene
 
 SECONDS = 15.0     # how much of the start of the clip to look at
 FPS = 2            # frames read per second
 LONG_SIDE = 1920   # frames are scaled down to this, which keeps small slates readable
 
+READERS = {"apple": ocr_apple, "windows": ocr_windows, "rapidocr": ocr_rapid}
+
 _LABELS = {"PROD", "PROD.", "ROLL", "SCENE", "TAKE", "DIRECTOR", "CAMERA", "DATE", "SYNC",
            "FILTER", "MOS"}
 
-
-def available() -> str | None:
-    if platform.system() != "Darwin":
-        return "reading slates on camera is only available on macOS"
-    try:
-        import Quartz  # noqa: F401
-        import Vision  # noqa: F401
-    except ImportError:
-        return ("the macOS text-recognition bridge isn't installed. Re-run the app's setup: "
-                "delete the .venv folder and start the app again")
-    return None
+Rows = list[tuple[str, float, float, float, float, float]]
 
 
-def _ocr(path: Path) -> list[tuple[str, float, float, float, float, float]]:
-    """[(text, confidence, x, y, width, height)] with y measured from the top (0-1)."""
-    import Quartz
-    import Vision
-    from Foundation import NSURL
-
-    src = Quartz.CGImageSourceCreateWithURL(NSURL.fileURLWithPath_(str(path)), None)
-    img = Quartz.CGImageSourceCreateImageAtIndex(src, 0, None) if src else None
-    if img is None:
-        return []
-    req = Vision.VNRecognizeTextRequest.alloc().init()
-    req.setRecognitionLevel_(Vision.VNRequestTextRecognitionLevelAccurate)
-    req.setUsesLanguageCorrection_(False)
-    handler = Vision.VNImageRequestHandler.alloc().initWithCGImage_options_(img, None)
-    handler.performRequests_error_([req], None)
-    out = []
-    for obs in req.results() or []:
-        cand = obs.topCandidates_(1)
-        if not cand:
-            continue
-        b = obs.boundingBox()
-        out.append((cand[0].string(), float(cand[0].confidence()), b.origin.x,
-                    1 - b.origin.y - b.size.height, b.size.width, b.size.height))
-    return out
+def default_reader() -> str:
+    return {"Darwin": "apple", "Windows": "windows"}.get(platform.system(), "rapidocr")
 
 
-def _value_below(rows, label: str) -> str | None:
-    """The text written under a printed label such as SCENE."""
+def choices() -> list[str]:
+    """The readers worth offering on this computer, the default first."""
+    return {"Darwin": ["apple"], "Windows": ["windows", "rapidocr"]}.get(platform.system(),
+                                                                       ["rapidocr"])
+
+
+def available(reader: str | None = None) -> str | None:
+    """None if the reader can be used here, otherwise why not."""
+    reader = reader or default_reader()
+    if reader not in READERS:
+        return f"unknown text reader '{reader}'"
+    return READERS[reader].available()
+
+
+def describe() -> list[dict]:
+    """For the web page: each reader offered here, and whether it works."""
+    return [{"id": r, "name": READERS[r].NAME, "problem": available(r)} for r in choices()]
+
+
+def get_reader(reader: str | None = None) -> Callable[[Path], Rows]:
+    reader = reader or default_reader()
+    problem = available(reader)
+    if problem:
+        raise RuntimeError(problem)
+    return READERS[reader].Reader()
+
+
+def _value_below(rows: Rows, label: str, clean: Callable[[str], str | None]) -> str | None:
+    """The value written under a printed label such as SCENE: the nearest text below
+    it that looks like a value (so a printed "Day / Night / Int / Ext" line or a
+    date under the label is skipped)."""
     lab = next((r for r in rows if r[0].strip().upper().rstrip(":.") == label), None)
     if lab is None:
         return None
     _, _, x, y, w, h = lab
-    best = None
+    found = []
     for text, conf, tx, ty, tw, th in rows:
         t = text.strip()
         if not t or t.upper().rstrip(":.,") in _LABELS:
             continue
         centre = tx + tw / 2
         if (x - 1.0 * w <= centre <= x + 2.0 * w) and (y + 0.4 * h <= ty <= y + 5 * h):
-            if best is None or ty < best[1]:
-                best = (t, ty)
-    return best[0] if best else None
+            value = clean(t)
+            if value:
+                found.append((ty, value))
+    return min(found)[1] if found else None
 
 
 def _clean_scene(text: str | None) -> str | None:
@@ -99,7 +105,12 @@ def _clean_take(text: str | None) -> str | None:
     return str(int(m.group(1))) if m else None
 
 
-def read_slate(video: Path) -> Reading:
+def _is_slate(rows: Rows) -> bool:
+    return any(r[0].strip().upper().rstrip(":.") in ("SCENE", "TAKE") for r in rows)
+
+
+def read_slate(video: Path, reader: Callable[[Path], Rows] | None = None) -> Reading:
+    reader = reader or get_reader()
     scenes: Counter = Counter()
     takes: Counter = Counter()
     seen = 0
@@ -109,14 +120,14 @@ def read_slate(video: Path) -> Reading:
                         "-vf", f"fps={FPS},{scale}", "-q:v", "3", str(Path(tmp) / "f%03d.jpg")],
                        capture_output=True, stdin=subprocess.DEVNULL)
         for frame in sorted(Path(tmp).glob("f*.jpg")):
-            rows = _ocr(frame)
-            if not any(r[0].strip().upper().rstrip(":.") in ("SCENE", "TAKE") for r in rows):
+            rows = reader(frame)
+            if not _is_slate(rows):
                 if seen >= 4:
                     break  # the slate has left the frame
                 continue
             seen += 1
-            sc = _clean_scene(_value_below(rows, "SCENE"))
-            tk = _clean_take(_value_below(rows, "TAKE"))
+            sc = _value_below(rows, "SCENE", _clean_scene)
+            tk = _value_below(rows, "TAKE", _clean_take)
             if sc:
                 scenes[sc] += 1
             if tk:

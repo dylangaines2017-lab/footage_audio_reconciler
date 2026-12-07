@@ -58,6 +58,10 @@
   .hidden { display: none; }
   .done { color: var(--good); font-weight: 600; }
   .opts-inline { display: flex; gap: 22px; flex-wrap: wrap; margin: 4px 0 14px; }
+  #readerChoice { margin: -6px 0 14px 26px; font-weight: 400; }
+  #readerChoice label { font-weight: 400; margin-right: 18px; }
+  #readerChoice label.off { color: var(--muted); }
+  #readerChoice .hint { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); }
   .choices { display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; align-items: baseline; margin: 6px 0 14px; }
   .choices select { font: inherit; padding: 4px 6px; }
   .choices .hint, .opts-inline .hint { color: var(--muted, #777); font-size: 13px; }
@@ -114,6 +118,11 @@
       <label title="Transcribes the first seconds of each take on this computer (nothing is uploaded). The first time, a 470 MB speech model is downloaded.">
         <input id="labelClips" type="checkbox" checked> Label clips by scene &amp; take
         <span class="hint">(e.g. folder <span class="file">Sc12 Tk3 - A7s30360</span>): listens for the slate being called<span id="readSlateText" class="hidden"> and reads the slate on camera</span>. You can check and edit every label before copying.</span></label>
+    </div>
+    <div id="readerChoice" class="hidden">
+      Read the slate on camera with:
+      <span id="readerOpts"></span>
+      <div class="hint" id="readerHint"></div>
     </div>
     <button id="analyzeBtn" class="primary">Analyze</button>
   </section>
@@ -207,12 +216,15 @@ function parentOf(p) {
 }
 let fileManager = 'Finder';
 let canReadSlate = false;
+let readers = [];  // text readers offered on this computer, the default first
 let labelled = false;  // whether "Label clips by scene & take" was on for the last analysis
 
 api('/api/defaults').then(d => {
   threshold = d.threshold; $('threshold').value = d.threshold; fileManager = d.file_manager;
   canReadSlate = !!d.can_read_slate;
   if (canReadSlate) $('readSlateText').classList.remove('hidden');
+  readers = d.slate_readers || [];
+  if (readers.length > 1) showReaders();
   if (!d.can_pick) document.querySelectorAll('[data-pick]').forEach(b => b.classList.add('hidden'));
 });
 
@@ -224,6 +236,30 @@ document.querySelectorAll('[data-pick]').forEach(btn => btn.onclick = async () =
   if (path) { $(k).value = path; if (k === 'video' && !$('output').value) $('output').value = parentOf(path); }
 });
 $('video').addEventListener('change', () => { if (!$('output').value) $('output').value = parentOf($('video').value); });
+
+// Windows offers two readers for the slate on camera; let the user pick one.
+function showReaders() {
+  const saved = localStorage.getItem('slateReader');
+  const usable = readers.filter(r => !r.problem);
+  const pick = (usable.find(r => r.id === saved) || usable[0] || {}).id;
+  $('readerOpts').innerHTML = readers.map(r => `<label class="${r.problem ? 'off' : ''}"
+      title="${esc(r.problem || '')}"><input type="radio" name="slateReader" value="${r.id}"
+      ${r.id === pick ? 'checked' : ''} ${r.problem ? 'disabled' : ''}> ${esc(r.name)}</label>`).join('');
+  const off = readers.filter(r => r.problem);
+  $('readerHint').textContent = [
+    ...off.map(r => `${r.name} can't be used: ${r.problem}.`),
+    usable.length > 1 ? 'If labels come out blank, try the other reader.' : '',
+    usable.some(r => r.id === 'rapidocr') ? 'RapidOCR downloads about 30 MB the first time.' : '',
+  ].filter(Boolean).join(' ');
+  document.querySelectorAll('input[name=slateReader]').forEach(i =>
+    i.onchange = () => localStorage.setItem('slateReader', i.value));
+  const sync = () => $('readerChoice').classList.toggle('hidden', !$('labelClips').checked);
+  $('labelClips').addEventListener('change', sync); sync();
+}
+function chosenReader() {
+  const r = document.querySelector('input[name=slateReader]:checked');
+  return r ? r.value : null;
+}
 
 function setBusy(b) { $('analyzeBtn').disabled = b; $('organizeBtn').disabled = b; }
 
@@ -266,7 +302,8 @@ $('analyzeBtn').onclick = async () => {
       threshold: parseFloat($('threshold').value) || threshold,
       recursive: $('recursive').checked, best_only: $('bestOnly').checked,
       listen_slates: $('labelClips').checked,
-      read_slates_on_camera: $('labelClips').checked && canReadSlate});
+      read_slates_on_camera: $('labelClips').checked && canReadSlate,
+      slate_reader: chosenReader()});
     labelled = $('labelClips').checked;
     poll(s => { $('progressPanel').classList.add('hidden'); render(s.result); });
   } catch (e) { setBusy(false); $('progressMsg').className = 'msg err'; $('progressMsg').textContent = e.message; }

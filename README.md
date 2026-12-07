@@ -191,8 +191,9 @@ The page has three numbered sections. You work down from top to bottom.
 3. **Label clips by scene & take** (ticked by default): the app works out each clip's scene and
    take from the slate, and names the clip's folder (and its Premiere sequence) after it, e.g.
    `Sc12 Tk3 - A7s30360`. It listens for the slate being called out ("scene 12, take 3",
-   "12 apple take 2", "T5-2, mark"); on a Mac it also reads the slate on camera. See "Scene and
-   take labels" below. Untick it to keep the clips' own names. This is the only place this is
+   "12 apple take 2", "T5-2, mark"), and also reads the slate on camera. See "Scene and take
+   labels" below. (On Windows you can choose which reader reads the slate; see the
+   [Windows guide](README-Windows.md#reading-the-slate-on-camera).) Untick it to keep the clips' own names. This is the only place this is
    set.
 4. Click **Analyze**.
 

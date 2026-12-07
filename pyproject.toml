@@ -16,9 +16,24 @@ dependencies = [
     # reading slates on camera (Apple Vision text recognition, macOS only)
     "pyobjc-framework-Vision>=10; sys_platform == 'darwin'",
     "pyobjc-framework-Quartz>=10; sys_platform == 'darwin'",
+    # reading slates on camera on Windows: Windows' built-in reader (Python 3.11+)...
+    "winrt-runtime>=2; sys_platform == 'win32' and python_version >= '3.11'",
+    "winrt-Windows.Media.Ocr>=2; sys_platform == 'win32' and python_version >= '3.11'",
+    "winrt-Windows.Graphics.Imaging>=2; sys_platform == 'win32' and python_version >= '3.11'",
+    "winrt-Windows.Storage>=2; sys_platform == 'win32' and python_version >= '3.11'",
+    "winrt-Windows.Storage.Streams>=2; sys_platform == 'win32' and python_version >= '3.11'",
+    "winrt-Windows.Foundation>=2; sys_platform == 'win32' and python_version >= '3.11'",
+    "winrt-Windows.Foundation.Collections>=2; sys_platform == 'win32' and python_version >= '3.11'",
+    "winrt-Windows.Globalization>=2; sys_platform == 'win32' and python_version >= '3.11'",
+    # ...or RapidOCR. onnxruntime has no Python 3.15 build yet, so it's skipped there.
+    "rapidocr>=3; sys_platform == 'win32' and python_version < '3.15'",
+    "onnxruntime>=1.17; sys_platform == 'win32' and python_version < '3.15'",
 ]
 
 [project.optional-dependencies]
+# RapidOCR on macOS or Linux (not needed on a Mac, which uses Apple's reader)
+rapidocr = ["rapidocr>=3", "onnxruntime>=1.17"]
+
 dev = ["pytest"]
 
 [project.scripts]

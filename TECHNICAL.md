@@ -8,6 +8,11 @@ This is for developers and anyone using the command line. For the step-by-step g
 - Python 3.10+
 - [ffmpeg](https://ffmpeg.org) and ffprobe on `PATH` (`brew install ffmpeg` on macOS)
 - numpy (installed automatically by `pip install -e .`)
+- Reading slates on camera needs a text reader, installed automatically where it can be:
+  - macOS: Apple Vision via pyobjc (any supported Python);
+  - Windows: Windows.Media.Ocr via pywinrt (Python 3.11+) and RapidOCR via onnxruntime
+    (Python ≤ 3.14; onnxruntime has no 3.15 build yet);
+  - Linux: `pip install -e ".[rapidocr]"` (Python ≤ 3.14).
 
 ## Platforms
 
@@ -173,12 +178,24 @@ UI) run after matching:
 Each clip gets up to three readings:
 - **Recorder:** 30 s of the recorder file, from 18 s before the camera rolled.
 - **Camera mic:** the camera's own audio, 0–30 s, skipped if silent.
-- **Slate** ([`slate_video.py`](footage_reconciler/slate_video.py), macOS only,
-  `--read-slates-on-camera`): Apple Vision `VNRecognizeTextRequest` (accurate mode, no language
-  correction) on 2 frames per second over the first 15 s, scaled to a long side of 1920. The
-  handwriting under the printed SCENE and TAKE labels is taken as their values. Each value needs
+- **Slate** ([`slate_video.py`](footage_reconciler/slate_video.py), `--read-slates-on-camera`,
+  reader chosen with `--slate-reader`): 2 frames per second over the first 15 s, scaled to a
+  long side of 1920. The nearest text under the printed SCENE and TAKE labels that parses as a
+  value is taken (so a printed "Day/Night/Int/Ext" line or a date is skipped). Each value needs
   two frames that agree (the most common reading wins). Reading stops 4 frames after the slate
-  leaves the shot.
+  leaves the shot. Readers, one module each, all returning `(text, confidence, x, y, w, h)`
+  boxes normalised to 0–1 from the top left:
+  - `apple` ([`ocr_apple.py`](footage_reconciler/ocr_apple.py)), the macOS default: Vision
+    `VNRecognizeTextRequest`, accurate mode, no language correction;
+  - `windows` ([`ocr_windows.py`](footage_reconciler/ocr_windows.py)), the Windows default:
+    `Windows.Media.Ocr` with the user-profile languages. It returns whole lines, which are
+    split into boxes wherever the gap between words is wider than one line height (otherwise
+    "ROLL SCENE TAKE" is a single box);
+  - `rapidocr` ([`ocr_rapid.py`](footage_reconciler/ocr_rapid.py)), any platform: RapidOCR
+    (PP-OCR models on onnxruntime, about 30 MB downloaded on first use).
+
+  The web UI offers the choice only on Windows (`/api/defaults` → `slate_readers`, each with
+  the reason it can't be used, if any).
 
 `slate.combine` picks the spoken reading in this order of preference: the one the written scene
 agrees with, then the more specific one ("T3" over "3"), then one with a take, then the recorder.

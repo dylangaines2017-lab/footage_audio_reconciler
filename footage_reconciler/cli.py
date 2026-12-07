@@ -47,7 +47,10 @@ def main(argv: list[str] | None = None) -> int:
                    help="transcribe the start of each take and label clips by the spoken "
                         "slate (scene/take); downloads a 470 MB speech model the first time")
     p.add_argument("--read-slates-on-camera", action="store_true",
-                   help="also read the scene/take written on the clapperboard (macOS only)")
+                   help="also read the scene/take written on the clapperboard")
+    p.add_argument("--slate-reader", choices=["apple", "windows", "rapidocr"], default=None,
+                   help="text reader for --read-slates-on-camera (default: apple on macOS, "
+                        "windows on Windows, rapidocr elsewhere)")
     p.add_argument("--label", choices=["clip", "scene-take"], default="clip",
                    help="name clip folders by clip name (default) or by the scene and take "
                         "entered on the sound recorder")
@@ -63,7 +66,8 @@ def main(argv: list[str] | None = None) -> int:
                            workers=args.workers, progress=_progress,
                            clock_fallback=not args.no_clock_fallback,
                            listen_slates=args.listen_slates,
-                           read_slates_on_camera=args.read_slates_on_camera)
+                           read_slates_on_camera=args.read_slates_on_camera,
+                           slate_reader=args.slate_reader)
     except (ValueError, RuntimeError) as e:
         print(f"\nError: {e}", file=sys.stderr)
         return 2

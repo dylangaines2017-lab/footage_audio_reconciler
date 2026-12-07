@@ -167,7 +167,7 @@ def _check_dirs(video_dir: Path, audio_dir: Path) -> None:
 def analyze(video_dir: Path, audio_dir: Path, *, threshold: float = DEFAULT_THRESHOLD,
             best_only: bool = False, recursive: bool = True, workers: int | None = None,
             clock_fallback: bool = True, listen_slates: bool = False,
-            read_slates_on_camera: bool = False,
+            read_slates_on_camera: bool = False, slate_reader: str | None = None,
             progress: ProgressFn = _noop) -> Analysis:
     require_ffmpeg()
     video_dir, audio_dir = Path(video_dir).expanduser(), Path(audio_dir).expanduser()
@@ -303,7 +303,7 @@ def analyze(video_dir: Path, audio_dir: Path, *, threshold: float = DEFAULT_THRE
 
     if (listen_slates or read_slates_on_camera) and analysis.matches:
         _listen_for_slates(analysis, progress, listen=listen_slates,
-                           read_video=read_slates_on_camera)
+                           read_video=read_slates_on_camera, reader=slate_reader)
 
     for a in analysis.unmatched_audios:
         reasons.setdefault(a.path, "did not match any video")
@@ -357,7 +357,7 @@ def _clock_fallback(analysis: Analysis, takes: dict[tuple[Path, str], list[Media
 
 
 def _listen_for_slates(analysis: Analysis, progress: ProgressFn, *, listen: bool = True,
-                       read_video: bool = False) -> None:
+                       read_video: bool = False, reader: str | None = None) -> None:
     """Find each matched clip's slate: listen to the start of the recorder file and of the
     camera's own audio, optionally read the slate written on camera, then use the
     whole shoot to fill in unclear calls."""
@@ -377,13 +377,14 @@ def _listen_for_slates(analysis: Analysis, progress: ProgressFn, *, listen: bool
                     f"Downloading the speech model (one time, about {slate.MODEL_SIZE_MB} MB)…"))
             except Exception as e:  # noqa: BLE001 - e.g. offline on first use
                 notes.append(f"Didn't listen for slates: couldn't load the speech model ({e}).")
+    ocr = None
     if read_video:
-        problem = slate_video.available()
-        if problem:
-            notes.append(f"Didn't read slates on camera: {problem}.")
-            read_video = False
+        try:
+            ocr = slate_video.get_reader(reader)
+        except Exception as e:  # noqa: BLE001 - not installed, wrong system, no language…
+            notes.append(f"Didn't read slates on camera: {e}.")
     analysis.slate_note = " ".join(notes) or None
-    if listener is None and not read_video:
+    if listener is None and ocr is None:
         return
 
     # shooting order, so neighbouring takes can help each other
@@ -405,8 +406,8 @@ def _listen_for_slates(analysis: Analysis, progress: ProgressFn, *, listen: bool
                 # whoever calls the slate usually stands by the camera
                 if v.level_db is None or v.level_db >= SILENT_DB:
                     readings.append(slate.listen(listener, v.path, 0.0, "camera mic"))
-            if read_video:
-                readings.append(slate_video.read_slate(v.path))
+            if ocr is not None:
+                readings.append(slate_video.read_slate(v.path, ocr))
         except Exception as e:  # noqa: BLE001 - one bad file shouldn't stop the rest
             readings.append(slate.Reading("error", None, None, f"couldn't check: {e}"))
         results.append((slate.combine(readings), readings))

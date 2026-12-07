@@ -124,40 +124,63 @@ def test_resolve_across_clips():
                    ("T10", None, True), ("T10", "1", False), (None, None, False)]
 
 
-def _slate_video(path: Path, scene: str, take: str) -> None:
-    """A 4 s clip of a printed slate, drawn with macOS's own graphics."""
-    import AppKit
-    W, H = 1280, 720
-    img = AppKit.NSImage.alloc().initWithSize_((W, H))
-    img.lockFocus()
-    AppKit.NSColor.whiteColor().set()
-    AppKit.NSBezierPath.fillRect_(((0, 0), (W, H)))
-    font = lambda size: {AppKit.NSFontAttributeName: AppKit.NSFont.systemFontOfSize_(size),  # noqa: E731
-                         AppKit.NSForegroundColorAttributeName: AppKit.NSColor.blackColor()}
-    for text, x, y, size in [("PROD.", 80, 600, 36), ("ROLL", 80, 500, 36), ("SCENE", 420, 500, 36),
-                             ("TAKE", 900, 500, 36), (scene, 430, 360, 110), (take, 930, 360, 110),
-                             ("DIRECTOR:", 80, 200, 36), ("CAMERA:", 80, 140, 36)]:
-        AppKit.NSString.stringWithString_(text).drawAtPoint_withAttributes_((x, y), font(size))
-    img.unlockFocus()
-    png = AppKit.NSBitmapImageRep.imageRepWithData_(img.TIFFRepresentation()) \
-        .representationUsingType_properties_(AppKit.NSBitmapImageFileTypePNG, None)
-    still = path.with_suffix(".png")
-    png.writeToFile_atomically_(str(still), True)
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-loop", "1", "-i", str(still), "-t", "4",
+SLATE_PNG = Path(__file__).parent / "data" / "slate_T13_7.png"  # printed slate: T13, take 7
+
+
+def _slate_video(path: Path) -> None:
+    """A 4 s clip of the test slate picture."""
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-loop", "1", "-i", str(SLATE_PNG), "-t", "4",
                     "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", str(path)],
                    check=True)
 
 
-@pytest.mark.skipif(slate_video.available() is not None, reason="macOS text recognition needed")
-def test_reads_slate_on_camera(tmp_path):
+@pytest.mark.parametrize("reader", ["apple", "windows", "rapidocr"])
+def test_reads_slate_on_camera(tmp_path, reader):
+    if slate_video.available(reader):
+        pytest.skip(slate_video.available(reader))
     clip = tmp_path / "C0100.MP4"
-    _slate_video(clip, "T13", "7")
-    r = slate_video.read_slate(clip)
+    _slate_video(clip)
+    r = slate_video.read_slate(clip, slate_video.get_reader(reader))
     assert (r.source, r.scene, r.take) == ("slate", "T13", "7"), r
 
 
-@pytest.mark.skipif(slate_video.available() is not None, reason="macOS text recognition needed")
-def test_no_slate_on_camera(shoot):  # noqa: F811
+@pytest.mark.parametrize("reader", ["apple", "windows", "rapidocr"])
+def test_no_slate_on_camera(shoot, reader):  # noqa: F811
+    if slate_video.available(reader):
+        pytest.skip(slate_video.available(reader))
     root, _ = shoot
-    r = slate_video.read_slate(root / "Video" / "C0002.MP4")
+    r = slate_video.read_slate(root / "Video" / "C0002.MP4", slate_video.get_reader(reader))
     assert (r.scene, r.take) == (None, None)
+
+
+def test_value_below_skips_printed_text():
+    # (text, confidence, x, y, w, h), y from the top
+    rows = [("SCENE", 1, 0.33, 0.30, 0.08, 0.05), ("TAKE", 1, 0.70, 0.30, 0.07, 0.05),
+            ("Day Night Int Ext MOS", 1, 0.33, 0.37, 0.30, 0.04),   # nearest, but not a value
+            ("T-13", 1, 0.34, 0.45, 0.10, 0.12), ("7", 1, 0.72, 0.45, 0.04, 0.12),
+            ("DATE: 10/10/25", 1, 0.33, 0.62, 0.20, 0.05)]
+    assert slate_video._value_below(rows, "SCENE", slate_video._clean_scene) == "T13"
+    assert slate_video._value_below(rows, "TAKE", slate_video._clean_take) == "7"
+
+
+def test_windows_lines_split_at_wide_gaps():
+    from types import SimpleNamespace as NS
+
+    from footage_reconciler.ocr_windows import _segments
+
+    def word(text, x, w, y=100, h=40):
+        return NS(text=text, bounding_rect=NS(x=x, y=y, width=w, height=h))
+    # "ROLL    SCENE    TAKE" printed across the slate arrives as one line
+    got = _segments([word("ROLL", 100, 80), word("SCENE", 400, 120), word("TAKE", 900, 90)],
+                    1000, 1000)
+    assert [t for t, *_ in got] == ["ROLL", "SCENE", "TAKE"]
+    # "T 13" written with a small gap stays together
+    got = _segments([word("T", 400, 30), word("13", 445, 60), word("7", 900, 30)], 1000, 1000)
+    assert [t for t, *_ in got] == ["T 13", "7"]
+    assert got[0][1:] == (0.4, 0.1, 0.105, 0.04)
+
+
+def test_reader_choices():
+    for r in slate_video.describe():
+        assert r["id"] in slate_video.READERS and r["name"]
+    assert slate_video.available("nope") == "unknown text reader 'nope'"
