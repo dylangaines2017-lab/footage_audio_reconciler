@@ -80,6 +80,18 @@ def write_wav(path: Path, x: np.ndarray) -> None:
         w.writeframes(pcm.tobytes())
 
 
+def add_ixml(path: Path, scene: str, take: str) -> None:
+    """Append an iXML chunk with a scene and take, as Sound Devices / Zoom F-series do."""
+    body = (f'<?xml version="1.0" encoding="UTF-8"?><BWFXML><IXML_VERSION>1.5</IXML_VERSION>'
+            f"<SCENE>{scene}</SCENE><TAKE>{take}</TAKE><NOTE></NOTE></BWFXML>").encode()
+    if len(body) % 2:
+        body += b" "
+    data = bytearray(path.read_bytes())
+    data += b"iXML" + len(body).to_bytes(4, "little") + body
+    data[4:8] = (len(data) - 8).to_bytes(4, "little")
+    path.write_bytes(bytes(data))
+
+
 def make_video(path: Path, audio: np.ndarray | None, tmp: Path,
                started: datetime | None = None) -> None:
     dur = (len(audio) / SR) if audio is not None else 5.0
@@ -133,6 +145,7 @@ def build(root: Path) -> dict:
     write_wav(tdir / "251004_101500_TrLR.WAV", np.stack([take3 * 0.7, take3 * 0.7], axis=1))
     for f in tdir.iterdir():
         bwf_stamp(f, rec_time(10, 15, 0))
+        add_ixml(f, "12A", "003")  # scene/take entered on the recorder
 
     s = lambda a, b: slice(int(a * SR), int(b * SR))  # noqa: E731
     make_video(vdir / "C0001.MP4", camera_mic(take1[s(20, 50)], 11), tmp, rec_time(10, 0, 20))

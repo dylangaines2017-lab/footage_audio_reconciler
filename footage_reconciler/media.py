@@ -6,7 +6,9 @@ decoded audio is streamed to a pipe, never written next to the originals.
 from __future__ import annotations
 
 import json
+import re
 import shutil
+import struct
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -55,6 +57,10 @@ class MediaFile:
     start_time: float | None = None   # recording start per the device clock, seconds since 1970
     timecode: str | None = None       # start timecode (HH:MM:SS:FF), if the file has one
     dual_mono: bool = False           # stereo file whose two channels are identical
+    codec: str | None = None          # first audio stream's codec, e.g. pcm_s24le
+    # Scene and take as entered on the sound recorder (None when not set)
+    scene: str | None = None
+    take: str | None = None
 
     @property
     def track_channels(self) -> int:
@@ -128,6 +134,11 @@ def probe(path: Path, kind: str) -> MediaFile:
     tags = fmt.get("tags", {}) or {}
     mf.creation_time = tags.get("creation_time") or tags.get("date")
     mf.start_time = _start_time(tags, mf.sample_rate)
+    audio_streams = [s for s in streams if s.get("codec_type") == "audio"]
+    if audio_streams:
+        mf.codec = audio_streams[0].get("codec_name")
+    if kind == "audio" and path.suffix.lower() in (".wav", ".bwf"):
+        mf.scene, mf.take = read_scene_take(path)
     for st in [fmt] + streams:
         tc = (st.get("tags") or {}).get("timecode")
         if tc:
@@ -185,3 +196,73 @@ def decode_audio(path: Path, sr: int, start: float | None = None,
     if proc.returncode != 0:
         raise MediaError(proc.stderr.decode(errors="replace").strip() or "ffmpeg failed")
     return np.frombuffer(proc.stdout, dtype=np.float32)
+
+
+# ---------------------------------------------------------------------------
+# Scene / take, as entered on the sound recorder
+
+
+def _wav_chunks(path: Path, wanted=(b"bext", b"iXML"), limit: int = 4 << 20) -> dict[bytes, bytes]:
+    """Read selected metadata chunks of a WAV/BWF/RF64 file, skipping the audio data."""
+    out: dict[bytes, bytes] = {}
+    try:
+        with open(path, "rb") as f:
+            head = f.read(12)
+            if len(head) < 12 or head[:4] not in (b"RIFF", b"RF64", b"BW64") or head[8:12] != b"WAVE":
+                return out
+            big_data = None  # RF64: the real data size lives in the ds64 chunk
+            while True:
+                h = f.read(8)
+                if len(h) < 8:
+                    break
+                cid, size = h[:4], struct.unpack("<I", h[4:])[0]
+                if cid == b"ds64":
+                    body = f.read(size)
+                    if len(body) >= 16:
+                        big_data = struct.unpack("<Q", body[8:16])[0]
+                elif cid in wanted and size <= limit:
+                    out[cid] = f.read(size)
+                else:
+                    if cid == b"data" and size == 0xFFFFFFFF and big_data is not None:
+                        size = big_data
+                    f.seek(size, 1)
+                if size & 1:
+                    f.seek(1, 1)
+    except OSError:
+        pass
+    return out
+
+
+def _xml_field(xml: str, tag: str) -> str | None:
+    m = re.search(rf"<{tag}>\s*(.*?)\s*</{tag}>", xml, re.S | re.I)
+    return m.group(1).strip() if m and m.group(1).strip() else None
+
+
+# Placeholders recorders use when no scene was entered: a date/time like
+# 101026_140517 (Zoom), 20261010-140517, or the take's own file name.
+_DEFAULT_SCENE = re.compile(r"^\d{6,8}[_-]\d{4,6}$")
+
+
+def read_scene_take(path: Path) -> tuple[str | None, str | None]:
+    """Scene and take from iXML (Sound Devices, Zoom F-series, Tascam, ...) or from
+    the Broadcast WAV description (e.g. zSCENE=/zTAKE= from Zoom, sSCENE=/sTAKE=
+    from Sound Devices). Returns (None, None) when they weren't set on the recorder."""
+    chunks = _wav_chunks(path)
+    scene = take = None
+    ixml = chunks.get(b"iXML", b"").decode("utf-8", "replace")
+    if ixml:
+        scene, take = _xml_field(ixml, "SCENE"), _xml_field(ixml, "TAKE")
+    desc = chunks.get(b"bext", b"")[:256].split(b"\x00")[0].decode("latin-1", "replace")
+    for line in re.split(r"[\r\n]+", desc):
+        m = re.match(r"^[a-zA-Z]?(SCENE|TAKE)=(.*)$", line.strip())
+        if m and m.group(2).strip():
+            if m.group(1) == "SCENE":
+                scene = scene or m.group(2).strip()
+            else:
+                take = take or m.group(2).strip()
+    stem = path.stem
+    if not scene or _DEFAULT_SCENE.match(scene) or stem.startswith(scene):
+        return None, None  # no real scene was entered, so the take number means little
+    if take and take.isdigit():
+        take = str(int(take))  # 003 -> 3
+    return scene, take

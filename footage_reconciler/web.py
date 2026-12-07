@@ -12,6 +12,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from . import slate_video
 from .organize import organize, plan
 from .pipeline import DEFAULT_THRESHOLD, Analysis, analyze
 
@@ -121,6 +122,27 @@ def reveal(folder: Path) -> None:
         subprocess.run(["xdg-open", str(folder)])
 
 
+def set_scene_take(analysis, edits) -> None:
+    """Apply the scene/take boxes from the review table. Keys are the clip paths as
+    shown (relative to the video folder); an empty scene means "no label"."""
+    analysis.overrides = {}
+    if not isinstance(edits, dict):
+        return
+    by_rel = {}
+    for v in analysis.videos:
+        try:
+            by_rel[str(v.path.relative_to(analysis.video_dir))] = v.path
+        except ValueError:
+            by_rel[str(v.path)] = v.path
+    for rel, val in edits.items():
+        path = by_rel.get(str(rel))
+        if path is None or not isinstance(val, dict):
+            continue
+        scene = str(val.get("scene") or "").strip()[:40]
+        take = str(val.get("take") or "").strip()[:20]
+        analysis.overrides[path] = (scene, take or None) if scene else None
+
+
 def clean_path(text) -> str:
     """Tidy a pasted path: Windows' "Copy as path" wraps it in quotes."""
     text = str(text or "").strip()
@@ -167,6 +189,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/defaults":
             return self._json({"threshold": DEFAULT_THRESHOLD,
                                "can_pick": SYSTEM in ("Darwin", "Windows"),
+                               "can_read_slate": any(r["problem"] is None
+                                                     for r in slate_video.describe()),
+                               "slate_readers": slate_video.describe(),
                                "file_manager": {"Darwin": "Finder", "Windows": "File Explorer"}
                                .get(SYSTEM, "file manager")})
         self._send(404, b"not found", "text/plain")
@@ -195,6 +220,9 @@ class Handler(BaseHTTPRequestHandler):
                             threshold=float(body.get("threshold") or DEFAULT_THRESHOLD),
                             best_only=bool(body.get("best_only")),
                             recursive=bool(body.get("recursive", True)),
+                            listen_slates=bool(body.get("listen_slates")),
+                            read_slates_on_camera=bool(body.get("read_slates_on_camera")),
+                            slate_reader=body.get("slate_reader") or None,
                             progress=JOB.progress)
                 JOB.analysis, JOB.result = a, a.to_dict()
 
@@ -207,15 +235,19 @@ class Handler(BaseHTTPRequestHandler):
             out = clean_path(body.get("output_dir"))
             if not out:
                 return self._json({"error": "Choose an output folder."}, 400)
+            label = str(body.get("label") or "clip")
+            set_scene_take(JOB.analysis, body.get("scene_take"))
+            audio_format = str(body.get("audio_format") or "original")
             try:
-                plan(JOB.analysis, Path(out))  # validate before starting
+                plan(JOB.analysis, Path(out), label=label, audio_format=audio_format)  # validate
             except ValueError as e:
                 return self._json({"error": str(e)}, 400)
 
             def work() -> None:
                 JOB.run_dir = organize(JOB.analysis, Path(out), progress=JOB.progress,
                                    premiere_xml=bool(body.get("premiere_xml", True)),
-                                   mute_camera_audio=bool(body.get("mute_camera_audio")))
+                                   mute_camera_audio=bool(body.get("mute_camera_audio")),
+                                   label=label, audio_format=audio_format)
 
             ok = JOB.start("organize", work)
             return self._json({"ok": ok} if ok else {"error": "A job is already running."}, 200 if ok else 409)

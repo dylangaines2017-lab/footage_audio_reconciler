@@ -80,6 +80,20 @@ written in. Windows has a built-in installer called **winget** that installs bot
 6. Wait until it says **Successfully installed**.
 7. **Restart your computer.** This makes sure Windows knows where the new programs are.
 
+> **Install Python 3.13 as shown, even if a newer one exists.** The app reads the slate on camera
+> with one of two readers (see [Reading the slate on camera](#reading-the-slate-on-camera)), and
+> they need particular Python versions:
+>
+> | Python version | Windows' built-in reader | RapidOCR |
+> |---|---|---|
+> | 3.10 | ✗ | ✓ |
+> | 3.11 – 3.14 (3.13 recommended) | ✓ | ✓ |
+> | 3.15 | ✓ | ✗ not yet |
+>
+> RapidOCR relies on a part (onnxruntime) that isn't available for Python 3.15 yet. Everything
+> else in the app works on any of these versions. If you already have a different version, the
+> app tells you which reader can't be used and why. Just leave it if you don't need that reader.
+
 > **"winget is not recognized…"?** Your Windows needs the free **App Installer**. Open the
 > **Microsoft Store**, search for **App Installer**, install or update it, then try again.
 
@@ -172,6 +186,21 @@ plug the drive in and it gets a different letter (say `F:` instead of `E:`), Pre
 to locate the files. Point it at the first missing file, and it usually finds the rest
 automatically.
 
+### Reading the slate on camera
+
+When **Label clips by scene & take** is ticked, a choice appears below it: **Read the slate on
+camera with** one of these:
+
+- **Windows' built-in reader** (the default) is the same text recognition the Snipping Tool uses.
+  Nothing extra is downloaded.
+- **RapidOCR** is a free reader that downloads about 30 MB the first time. In tests on a real
+  shoot, it read about 60% as many handwritten scene names as the Mac's reader did, and nearly as
+  many take numbers.
+
+If many labels come out blank, try analysing again with the other reader. The app remembers your
+choice. Either way, the spoken slate is still used, and you can check and edit every label before
+copying. A reader shown in grey can't be used on this computer; hover over it to see why.
+
 ### Drives that were used on a Mac
 
 Drives formatted on a Mac (exFAT) often contain hidden files whose names start with `._`. The app
@@ -200,6 +229,15 @@ automatically.
 Check you're connected to the internet, then double-click the `.bat` file again. It retries setup
 automatically. On a work computer, a company firewall or proxy may block the download; ask your
 IT department.
+
+**"Didn't read slates on camera: …" above the results**
+The reader you chose couldn't start. The message says why. Usually it's one of these:
+- *needs Python 3.14 or older* or *needs Python 3.11 or newer*: see the Python version table in
+  [step 1c](#step-1c-install-ffmpeg-and-python), or pick the other reader.
+- *no text-recognition language installed*: open **Settings → Time & language → Language &
+  region**, and add **English**.
+- *isn't installed*: delete the `.venv` folder inside the app's folder, then double-click the
+  `.bat` file again to redo setup.
 
 **The browser says "can't reach this page"**
 The app isn't running. Double-click `Footage Reconciler (Windows).bat` and keep its black window

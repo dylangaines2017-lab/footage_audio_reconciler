@@ -53,13 +53,14 @@ from pathlib import Path
 from footage_reconciler.media import MediaFile
 from footage_reconciler.pipeline import Analysis, Match
 from footage_reconciler.sync import SyncResult
-from footage_reconciler.organize import _write_reports
+from footage_reconciler.organize import Op, _write_reports
 out = Path(sys.argv[1]); (out / "clip").mkdir(parents=True)
 v = MediaFile(Path("/src/Łódź 撮影.MP4"), "video", 10.0, has_audio=True)
 a = MediaFile(Path("/src/Prise ł.WAV"), "audio", 20.0, has_audio=True)
 m = Match(a, SyncResult(1.0, 0, 0, 0, 10), method="clock", uncertainty=1.9)
 an = Analysis(Path("/src"), Path("/src"), [v], [a], matches={v.path: [m]})
-_write_reports(an, out, [(v.path, out / "clip" / v.name), (a.path, out / "clip" / a.name)])
+_write_reports(an, out, [Op(v.path, out / "clip" / v.name, video=v.path),
+                         Op(a.path, out / "clip" / a.name, video=v.path)])
 """
 
 

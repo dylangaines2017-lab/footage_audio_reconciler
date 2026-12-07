@@ -58,6 +58,18 @@
   .hidden { display: none; }
   .done { color: var(--good); font-weight: 600; }
   .opts-inline { display: flex; gap: 22px; flex-wrap: wrap; margin: 4px 0 14px; }
+  #readerChoice { margin: -6px 0 14px 26px; font-weight: 400; }
+  #readerChoice label { font-weight: 400; margin-right: 18px; }
+  #readerChoice label.off { color: var(--muted); }
+  #readerChoice .hint { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); }
+  .choices { display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; align-items: baseline; margin: 6px 0 14px; }
+  .choices select { font: inherit; padding: 4px 6px; }
+  .choices .hint, .opts-inline .hint { color: var(--muted, #777); font-size: 13px; }
+  .scene { display: block; font-size: 12px; color: var(--muted, #777); }
+  .slate { display: flex; gap: 6px; align-items: center; margin-top: 4px; font-size: 12px; }
+  .slate input { width: 56px; font: inherit; padding: 2px 4px; }
+  .slate input.take { width: 36px; }
+  .heard { display: block; font-size: 12px; color: var(--muted, #777); font-style: italic; margin-top: 2px; }
   .tracker { margin-top: 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 8px; }
   .tracker-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
   .tracker-head b { font-size: 15px; }
@@ -102,6 +114,16 @@
         <label><input id="bestOnly" type="checkbox"> Only the best-matching recording (take) per clip</label>
       </div>
     </details>
+    <div class="opts-inline">
+      <label title="Transcribes the first seconds of each take on this computer (nothing is uploaded). The first time, a 470 MB speech model is downloaded.">
+        <input id="labelClips" type="checkbox" checked> Label clips by scene &amp; take
+        <span class="hint">(e.g. folder <span class="file">Sc12 Tk3 - A7s30360</span>): listens for the slate being called<span id="readSlateText" class="hidden"> and reads the slate on camera</span>. You can check and edit every label before copying.</span></label>
+    </div>
+    <div id="readerChoice" class="hidden">
+      Read the slate on camera with:
+      <span id="readerOpts"></span>
+      <div class="hint" id="readerHint"></div>
+    </div>
     <button id="analyzeBtn" class="primary">Analyze</button>
   </section>
 
@@ -123,6 +145,7 @@
       <div><h2>Unmatched video</h2><table><tbody id="nmVideo"></tbody></table></div>
       <div><h2>Unmatched audio</h2><table><tbody id="nmAudio"></tbody></table></div>
     </div>
+    <p class="note" id="labelHint"></p>
     <p class="note" id="clockNote"></p>
     <p class="note">Offset = where the clip starts inside the audio file. Negative means the audio
       started after the camera rolled.</p>
@@ -135,6 +158,15 @@
       <button data-pick="output">Browse…</button></div>
     <p class="note">Creates <span class="file">Grouped Footage &lt;date time&gt;/</span> with one folder per
       clip and a <span class="file">_No Match/Video</span> &amp; <span class="file">_No Match/Audio</span> folder.</p>
+    <div class="choices">
+      <label for="audioFormat">Recorder audio</label>
+      <div><select id="audioFormat">
+          <option value="original">Original: copied exactly as recorded</option>
+          <option value="mono">Mono: one mono file per channel (stereo files split into _L and _R)</option>
+          <option value="stereo">Stereo: every file stereo (mono files copied to both sides)</option>
+        </select>
+        <div class="hint">Only the copies are converted. Sync, sample rate and bit depth stay the same; camera clips are never changed.</div></div>
+    </div>
     <div class="opts-inline">
       <label><input id="premiereXml" type="checkbox" checked> Create Premiere Pro XML with synced sequences</label>
       <label><input id="muteCam" type="checkbox"> Mute camera audio in those sequences</label>
@@ -183,9 +215,16 @@ function parentOf(p) {
   return /^[A-Za-z]:$/.test(parent) ? parent + '\\' : (parent || '/');
 }
 let fileManager = 'Finder';
+let canReadSlate = false;
+let readers = [];  // text readers offered on this computer, the default first
+let labelled = false;  // whether "Label clips by scene & take" was on for the last analysis
 
 api('/api/defaults').then(d => {
   threshold = d.threshold; $('threshold').value = d.threshold; fileManager = d.file_manager;
+  canReadSlate = !!d.can_read_slate;
+  if (canReadSlate) $('readSlateText').classList.remove('hidden');
+  readers = d.slate_readers || [];
+  if (readers.length > 1) showReaders();
   if (!d.can_pick) document.querySelectorAll('[data-pick]').forEach(b => b.classList.add('hidden'));
 });
 
@@ -198,6 +237,30 @@ document.querySelectorAll('[data-pick]').forEach(btn => btn.onclick = async () =
 });
 $('video').addEventListener('change', () => { if (!$('output').value) $('output').value = parentOf($('video').value); });
 
+// Windows offers two readers for the slate on camera; let the user pick one.
+function showReaders() {
+  const saved = localStorage.getItem('slateReader');
+  const usable = readers.filter(r => !r.problem);
+  const pick = (usable.find(r => r.id === saved) || usable[0] || {}).id;
+  $('readerOpts').innerHTML = readers.map(r => `<label class="${r.problem ? 'off' : ''}"
+      title="${esc(r.problem || '')}"><input type="radio" name="slateReader" value="${r.id}"
+      ${r.id === pick ? 'checked' : ''} ${r.problem ? 'disabled' : ''}> ${esc(r.name)}</label>`).join('');
+  const off = readers.filter(r => r.problem);
+  $('readerHint').textContent = [
+    ...off.map(r => `${r.name} can't be used: ${r.problem}.`),
+    usable.length > 1 ? 'If labels come out blank, try the other reader.' : '',
+    usable.some(r => r.id === 'rapidocr') ? 'RapidOCR downloads about 30 MB the first time.' : '',
+  ].filter(Boolean).join(' ');
+  document.querySelectorAll('input[name=slateReader]').forEach(i =>
+    i.onchange = () => localStorage.setItem('slateReader', i.value));
+  const sync = () => $('readerChoice').classList.toggle('hidden', !$('labelClips').checked);
+  $('labelClips').addEventListener('change', sync); sync();
+}
+function chosenReader() {
+  const r = document.querySelector('input[name=slateReader]:checked');
+  return r ? r.value : null;
+}
+
 function setBusy(b) { $('analyzeBtn').disabled = b; $('organizeBtn').disabled = b; }
 
 function showProgress(title) {
@@ -206,7 +269,8 @@ function showProgress(title) {
 }
 
 const stageLabel = {scan: 'Scanning', fingerprint: 'Reading audio', match: 'Comparing',
-                    refine: 'Fine-tuning', copy: 'Copying', xml: 'Writing XML', done: 'Done'};
+                    refine: 'Fine-tuning', slate: 'Listening for slates', copy: 'Copying',
+                    xml: 'Writing XML', done: 'Done'};
 
 function poll(onDone, onTick, onError) {
   clearInterval(polling);
@@ -236,7 +300,11 @@ $('analyzeBtn').onclick = async () => {
     $('resultsPanel').classList.add('hidden'); $('outputPanel').classList.add('hidden'); $('tracker').classList.add('hidden'); $('doneBox').innerHTML = '';
     await api('/api/analyze', {video_dir: $('video').value, audio_dir: $('audio').value,
       threshold: parseFloat($('threshold').value) || threshold,
-      recursive: $('recursive').checked, best_only: $('bestOnly').checked});
+      recursive: $('recursive').checked, best_only: $('bestOnly').checked,
+      listen_slates: $('labelClips').checked,
+      read_slates_on_camera: $('labelClips').checked && canReadSlate,
+      slate_reader: chosenReader()});
+    labelled = $('labelClips').checked;
     poll(s => { $('progressPanel').classList.add('hidden'); render(s.result); });
   } catch (e) { setBusy(false); $('progressMsg').className = 'msg err'; $('progressMsg').textContent = e.message; }
 };
@@ -250,6 +318,7 @@ function fmtOffset(o) { const s = o < 0 ? '−' : '+'; o = Math.abs(o);
   const m = Math.floor(o / 60), sec = (o % 60).toFixed(3).padStart(6, '0'); return `${s}${m}:${sec}`; }
 
 function render(r) {
+  if (r.slates_listened) labelled = true;  // e.g. after reloading the page
   const nAudioUsed = new Set(r.groups.flatMap(g => g.audio.map(a => a.file))).size;
   $('summary').innerHTML =
     `<div><b>${r.groups.length}</b><span>clips matched</span></div>` +
@@ -257,7 +326,12 @@ function render(r) {
     `<div><b>${r.unmatched_video.length}</b><span>unmatched video</span></div>` +
     `<div><b>${r.unmatched_audio.length}</b><span>unmatched audio</span></div>`;
   $('matchTable').querySelector('tbody').innerHTML = r.groups.length ? r.groups.map(g => g.audio.map((a, i) =>
-    `<tr>${i === 0 ? `<td class="file" rowspan="${g.audio.length}">${esc(g.video)}</td>` : ''}
+    `<tr>${i === 0 ? `<td class="file" rowspan="${g.audio.length}">${esc(g.video)}${labelled ? `
+        <span class="slate" data-video="${esc(g.video)}">Scene <input class="sc" value="${esc(g.scene || '')}" placeholder="–">
+          Take <input class="take tk" value="${esc(g.take || '')}" placeholder="–"></span>
+        ${g.guess ? `<span class="pill mid" title="Worked out from the clips around it (e.g. a run-together call like T32 split into scene T3, take 2). Please check.">guess — check</span>` : ''}
+        ${g.heard ? `<span class="heard" title="What each source said at the start of the take">${esc(g.heard)}</span>`
+          : g.scene_source === 'recorder' ? '<span class="heard">from the sound recorder</span>' : ''}` : ''}</td>` : ''}
      <td class="file">${esc(a.file)}</td><td class="num">${fmtOffset(a.offset)}</td>
      <td class="num">${a.method === 'clock' && !a.linked_to
         ? `<span class="pill mid" title="The camera mic was silent, so this was placed using the camera's clock. Accurate to about ±${a.uncertainty} s: check sync by eye.">clock ±${a.uncertainty}s</span>`
@@ -268,6 +342,14 @@ function render(r) {
   const nm = (list) => list.length ? list.map(u =>
     `<tr><td><div class="file">${esc(u.file)}</div><div class="reason">${esc(u.reason)}</div></td></tr>`).join('')
     : '<tr><td class="reason">None</td></tr>';
+  const nScene = r.groups.filter(g => g.scene).length;
+  $('labelHint').textContent = !labelled || !r.groups.length ? '' : (nScene === r.groups.length
+    ? `All ${nScene} matched clips have a scene and take.`
+    : nScene ? `${nScene} of ${r.groups.length} clips have a scene and take; the others keep their clip name.`
+    : 'No scene or take was found for these clips, so they keep their clip name.')
+    + (nScene ? ' Check and edit them in the table above before copying.' : '')
+    + (r.slate_note ? ' ' + r.slate_note : '');
+
   const nClock = r.groups.filter(g => g.audio.some(a => a.method === 'clock')).length;
   $('clockNote').innerHTML = nClock ? `<b>${nClock} clip${nClock > 1 ? 's' : ''}</b> had a silent camera mic, so ` +
     `${nClock > 1 ? 'they were' : 'it was'} placed using the camera's clock instead of sound ` +
@@ -349,7 +431,10 @@ $('organizeBtn').onclick = async () => {
   try {
     setBusy(true); resetTracker(withXml);
     await api('/api/organize', {output_dir: $('output').value,
-      premiere_xml: withXml, mute_camera_audio: $('muteCam').checked});
+      premiere_xml: withXml, mute_camera_audio: $('muteCam').checked,
+      label: labelled ? 'scene-take' : 'clip', audio_format: $('audioFormat').value,
+      scene_take: Object.fromEntries([...document.querySelectorAll('.slate')].map(el =>
+        [el.dataset.video, {scene: el.querySelector('.sc').value.trim(), take: el.querySelector('.tk').value.trim()}]))});
   } catch (e) {
     setBusy(false); $('tracker').classList.add('failed');
     $('trTitle').textContent = 'Could not start'; $('trCurrent').innerHTML = `<span class="err">${esc(e.message)}</span>`;

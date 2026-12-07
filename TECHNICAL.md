@@ -8,6 +8,11 @@ This is for developers and anyone using the command line. For the step-by-step g
 - Python 3.10+
 - [ffmpeg](https://ffmpeg.org) and ffprobe on `PATH` (`brew install ffmpeg` on macOS)
 - numpy (installed automatically by `pip install -e .`)
+- Reading slates on camera needs a text reader, installed automatically where it can be:
+  - macOS: Apple Vision via pyobjc (any supported Python);
+  - Windows: Windows.Media.Ocr via pywinrt (Python 3.11+) and RapidOCR via onnxruntime
+    (Python ≤ 3.14; onnxruntime has no 3.15 build yet);
+  - Linux: `pip install -e ".[rapidocr]"` (Python ≤ 3.14).
 
 ## Platforms
 
@@ -48,6 +53,8 @@ python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 | `--no-xml` | Don't write the Premiere Pro XML |
 | `--mute-camera-audio` | Disable the camera's scratch audio in the Premiere sequences |
 | `--no-clock-fallback` | Don't place clips with silent camera audio by the camera clock |
+| `--label {clip,scene-take}` | Name clip folders and sequences by clip name (default) or `Sc<scene> Tk<take> - <clip>` |
+| `--audio-format {original,mono,stereo}` | How matched recorder audio is written into clip folders (default: original) |
 | `-j, --workers` | Number of files processed in parallel |
 
 ## Output layout
@@ -138,6 +145,105 @@ On a real 49-clip shoot (Sony A7S III with whole-second creation times, Zoom H5s
 - placing each of the 38 sound-matched clips with the clock model, after leaving that clip out
   of the fit, chose the correct take 38/38 times;
 - the offset error was 0.5 s at the median, 1.1 s at the 90th percentile, and 1.9 s at worst.
+
+## Scene/take labels
+
+`media.read_scene_take` reads a WAV's `iXML` chunk (`<SCENE>`, `<TAKE>`), falling back to
+`[a-z]SCENE=` / `[a-z]TAKE=` lines in the `bext` description (Zoom `zSCENE`, Sound Devices
+`sSCENE`). It reads chunk headers only and seeks past `data`, including RF64 via `ds64`.
+Recorder placeholders count as "not set": a date-time scene (`101026_140517`) or one matching
+the file name. Numeric takes lose their leading zeros. A clip takes its scene/take from its first
+matched file that has one. When the label is `scene-take`, that names the folder and the
+sequence. Scene/take are always written to the reports and to each clipitem's `<logginginfo>`
+(`scene`, `shottake`), which Premiere shows as Scene and Shot.
+
+**Spoken slates** ([`slate.py`](footage_reconciler/slate.py), `--listen-slates`, or ticked in the
+UI) run after matching:
+1. **Audio:** for each matched clip, take the loudest non-silent file of its take, and decode
+   30 s of it to 16 kHz mono. The window starts 18 s before the camera started (the sync offset).
+2. **Transcription:** Whisper `small.en` (`Systran/faster-whisper-small.en`, int8), run
+   directly through CTranslate2. The `faster-whisper` package isn't used: its `av` dependency
+   doesn't build on Python 3.15. The log-mel features are a numpy port that matches
+   faster-whisper's `FeatureExtractor` exactly. A prompt ("Camera speeding, sound speeding.
+   Scene 12A, take 3. Mark.") steers the model towards slate wording. Decoding is greedy, at
+   about 1.5–2 s per clip on Apple silicon. The model is cached by `huggingface_hub`, and
+   nothing else is sent anywhere.
+3. **Parsing:**
+   - number words become digits, and phonetic letters after a number become letters
+     ("21 apple" → 21A);
+   - recognised forms: `scene X take N`, `take N scene X`, `X take N` (X must contain a digit),
+     `X-N`, and `X N mark`. The earliest match wins.
+   - letters-only scenes need the word "scene", so "I take…" isn't read as a slate.
+
+Each clip gets up to three readings:
+- **Recorder:** 30 s of the recorder file, from 18 s before the camera rolled.
+- **Camera mic:** the camera's own audio, 0–30 s, skipped if silent.
+- **Slate** ([`slate_video.py`](footage_reconciler/slate_video.py), `--read-slates-on-camera`,
+  reader chosen with `--slate-reader`): 2 frames per second over the first 15 s, scaled to a
+  long side of 1920. The nearest text under the printed SCENE and TAKE labels that parses as a
+  value is taken (so a printed "Day/Night/Int/Ext" line or a date is skipped). Each value needs
+  two frames that agree (the most common reading wins). Reading stops 4 frames after the slate
+  leaves the shot. Readers, one module each, all returning `(text, confidence, x, y, w, h)`
+  boxes normalised to 0–1 from the top left:
+  - `apple` ([`ocr_apple.py`](footage_reconciler/ocr_apple.py)), the macOS default: Vision
+    `VNRecognizeTextRequest`, accurate mode, no language correction;
+  - `windows` ([`ocr_windows.py`](footage_reconciler/ocr_windows.py)), the Windows default:
+    `Windows.Media.Ocr` with the user-profile languages. It returns whole lines, which are
+    split into boxes wherever the gap between words is wider than one line height (otherwise
+    "ROLL SCENE TAKE" is a single box);
+  - `rapidocr` ([`ocr_rapid.py`](footage_reconciler/ocr_rapid.py)), any platform: RapidOCR
+    (PP-OCR models on onnxruntime, about 30 MB downloaded on first use).
+
+  The web UI offers the choice only on Windows (`/api/defaults` → `slate_readers`, each with
+  the reason it can't be used, if any).
+
+`slate.combine` picks the spoken reading in this order of preference: the one the written scene
+agrees with, then the more specific one ("T3" over "3"), then one with a take, then the recorder.
+The written scene then:
+- adds a letter the voices dropped ("13" → "T13");
+- corrects handwritten T read as 7 or 1 ("713" → T13) when the voices agree;
+- supplies a missing take, as does a run-together call ("T32" with scene T3 → take 2).
+
+`slate.resolve_across_clips` works on the clips in shooting order:
+- splits run-together calls using scenes found elsewhere on the shoot;
+- maps a slate-only "7xx" to Txx when that scene exists;
+- maps a digits-only scene to a lettered one when exactly one lettered version appears within
+  ±3 clips.
+
+These are flagged `guess` in the review table.
+
+On a real 42-clip shoot:
+- recorder only: 25 clips labelled;
+- with the camera mic and the slate on camera: 41, of which about 30 had two or three sources
+  agreeing.
+
+It takes about 10 s per clip on Apple silicon.
+
+**Precedence:** user edits in the review table (`Analysis.overrides`; an empty scene clears the
+label), then recorder metadata, then the spoken slate. Without ctranslate2, tokenizers or
+huggingface_hub, the step is skipped and `slate_note` says why.
+
+Reading slates from the picture (OCR of a clapperboard) is not implemented. Handwritten and
+moving slates are unreliable to read, and it would need a large OCR dependency.
+
+## Audio format (mono/stereo)
+
+These options apply only to matched recorder files written into clip folders; camera files and
+`_No Match` are always copied byte for byte. Conversion uses ffmpeg's `pan` filter, keeping the
+same sample rate and PCM codec (non-PCM sources become `pcm_s24le` WAV), so offsets are unchanged.
+Tests check this sample for sample. The `bext` fields are re-mapped from ffmpeg's demuxer names to
+its muxer names (`origination_date`, `time_reference`, …). The `iXML` chunk is appended with its
+`TRACK_LIST` removed. Output goes through a `.partial` file, with `-rf64 auto` for files over
+4 GB.
+
+- **mono:** a mono file is copied as is. A dual-mono stereo file becomes one channel. A true
+  stereo file is split into `_L`/`_R`, and more channels into `_Ch1…N`. Premiere gets one mono
+  track per file.
+- **stereo:** a mono file gets `c0` on both sides, and files with 2 or more channels are copied.
+  In the XML, each 2-channel file (camera included) is a single clipitem on a track with
+  `premiereTrackType="Stereo"`; other tracks are marked `"Mono"`. Premiere's own xmeml export uses
+  this attribute, and other apps ignore it. It has not been checked by importing into Premiere
+  itself.
 
 ## Premiere Pro XML (FCP7 xmeml v4)
 

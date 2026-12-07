@@ -188,11 +188,54 @@ The page has three numbered sections. You work down from top to bottom.
 
    (You can also type or paste a folder path into the boxes instead.)
 
-3. Click **Analyze**.
+3. **Label clips by scene & take** (ticked by default): the app works out each clip's scene and
+   take from the slate, and names the clip's folder (and its Premiere sequence) after it, e.g.
+   `Sc12 Tk3 - A7s30360`. It listens for the slate being called out ("scene 12, take 3",
+   "12 apple take 2", "T5-2, mark"), and also reads the slate on camera. See "Scene and take
+   labels" below. (On Windows you can choose which reader reads the slate; see the
+   [Windows guide](README-Windows.md#reading-the-slate-on-camera).) Untick it to keep the clips' own names. This is the only place this is
+   set.
+4. Click **Analyze**.
 
 The app now listens to every file. A progress bar shows what it's doing: **Reading audio**,
-**Comparing**, and **Fine-tuning**. On a typical shoot of around 50 clips this takes under a
-minute. Large shoots or slow drives take longer. **Nothing is copied yet.**
+**Comparing**, **Fine-tuning** and **Finding the slate**. On a typical shoot of around 50 clips
+this takes 3–8 minutes with labelling on, or about 1 minute with it off. Large shoots or slow drives take longer. **Nothing is copied yet.**
+
+#### Scene and take labels
+
+With **Label clips by scene & take** ticked, the app uses speech recognition (like dictation on your
+phone) to look for a slate being called out. For each clip it checks two things:
+- the start of the **sound recorder's** file;
+- the start of the **camera's own audio**. Whoever calls the slate usually stands by the
+  camera, so the camera mic often hears it more clearly.
+
+On a Mac, it adds a third check: it reads the clapperboard in the
+first 15 seconds of the clip. It's good at handwritten scene names like `T13` or `M-3`, and less
+good at a lone handwritten take number.
+
+The app then combines what the three said:
+- **Voices give the take.** Spoken calls are the most reliable source for the take number.
+- **The written slate settles the scene name.** If the voices said "13" but the slate shows
+  `T13`, it uses T13.
+- **The rest of the shoot fills in unclear calls.** For example, "T32" said quickly becomes scene
+  T3, take 2 when T3 is a scene on the shoot. A scene heard as "14" between takes of T14 becomes
+  T14. These are marked **guess — check** in the review table.
+
+All of this runs on your computer and nothing is uploaded. **The first time**, it downloads a
+speech model of about 470 MB, so you need an internet connection then.
+
+On one real shoot of 42 clips, listening to the recorder alone labelled 25. Adding the camera mic
+and the slate on camera labelled 41. It isn't perfect: it can mishear a letter or misread
+handwriting (a handwritten T can look like a 7). So **every clip has Scene and Take boxes in the
+review table**:
+- **Check and correct them** before copying, especially any marked **guess — check**. Under
+  each box is what each source said, e.g. *recorder: "scene 13, take 7" · camera mic: "13, take
+  7" · slate: "scene T13, take 7"*.
+- **Fill in** any that are blank.
+- **Clear the Scene box** to keep a clip's own name.
+
+If the sound recordist typed the scene and take into the recorder, those are used instead of
+anything heard.
 
 #### Advanced options (you usually don't need these)
 
@@ -244,12 +287,24 @@ click **Analyze** again.
 1. **Output folder:** choose where the new folder should be created. This is filled in for you
    (the folder that contains your video folder), but you can click **Browse…** to choose a
    different one. An external drive with plenty of space is a good choice.
-2. **Create Premiere Pro XML with synced sequences:** leave this ticked if you edit in Premiere
+2. **Recorder audio:** how the sound files are written into each clip folder.
+   - **Original** (the default): copied exactly as recorded.
+   - **Mono:** one mono file per microphone. Stereo files are split into two files ending `_L`
+     and `_R`. A stereo file whose left and right are identical (like a Zoom `TrLR` mix) becomes a
+     single mono file. In Premiere, each one gets its own mono track.
+   - **Stereo:** every file is stereo. A mono file gets the same sound on both sides. In Premiere,
+     each file sits on one stereo track.
+
+   Only the copies change; your original sound files are never touched. Timing, sample rate and
+   quality stay exactly the same, so sync isn't affected, and the recorder's timestamps and scene
+   and take notes are kept in the new files. Camera clips, and sound files that matched no clip
+   (in `_No Match`), are always copied unchanged.
+3. **Create Premiere Pro XML with synced sequences:** leave this ticked if you edit in Premiere
    Pro (see [section 6](#6-opening-your-synced-clips-in-premiere-pro)).
-3. **Mute camera audio in those sequences:** tick this if you don't want to hear the camera's
+4. **Mute camera audio in those sequences:** tick this if you don't want to hear the camera's
    built-in mic in Premiere. The camera audio is still there, just switched off, so you can turn it
    back on.
-4. Click **Copy & group files**.
+5. Click **Copy & group files**.
 
 A progress tracker appears underneath and shows:
 - **the stage:** Copy files → Sync reports → Premiere XML;
@@ -430,6 +485,10 @@ That left 7 unmatched clips:
 - **Set the camera's date and time correctly.** The app doesn't need the clock to be *right*, only
   steady, since it works out the difference itself. But a correct clock makes clips easier to find
   when you're syncing by hand.
+- **Call the slate out loud, close to the sound recorder's microphone,** at the start of every
+  take: "Scene 12 apple, take 3, mark." Clear, consistent wording gives the best labels. Even
+  better, also type the scene and take into the recorder if it supports that. The app reads the
+  sound, not the writing on a clapperboard.
 - **Keep each recorder take's files together.** Don't rename or separate them (e.g. `_Tr1`,
   `_Tr2`, `_TrLR`). The app recognises them as one take from their shared name.
 

@@ -43,6 +43,20 @@ def main(argv: list[str] | None = None) -> int:
                    help="don't place clips with silent camera audio by the camera clock")
     p.add_argument("--mute-camera-audio", action="store_true",
                    help="disable the camera's scratch audio in the Premiere sequences")
+    p.add_argument("--listen-slates", action="store_true",
+                   help="transcribe the start of each take and label clips by the spoken "
+                        "slate (scene/take); downloads a 470 MB speech model the first time")
+    p.add_argument("--read-slates-on-camera", action="store_true",
+                   help="also read the scene/take written on the clapperboard")
+    p.add_argument("--slate-reader", choices=["apple", "windows", "rapidocr"], default=None,
+                   help="text reader for --read-slates-on-camera (default: apple on macOS, "
+                        "windows on Windows, rapidocr elsewhere)")
+    p.add_argument("--label", choices=["clip", "scene-take"], default="clip",
+                   help="name clip folders by clip name (default) or by the scene and take "
+                        "entered on the sound recorder")
+    p.add_argument("--audio-format", choices=["original", "mono", "stereo"], default="original",
+                   help="write recorder audio as recorded (default), as mono files (one per "
+                        "channel) or as stereo files")
     p.add_argument("-j", "--workers", type=int, default=None, help="parallel workers")
     args = p.parse_args(argv)
 
@@ -50,7 +64,10 @@ def main(argv: list[str] | None = None) -> int:
         analysis = analyze(args.video_dir, args.audio_dir, threshold=args.threshold,
                            best_only=args.best_only, recursive=not args.no_recursive,
                            workers=args.workers, progress=_progress,
-                           clock_fallback=not args.no_clock_fallback)
+                           clock_fallback=not args.no_clock_fallback,
+                           listen_slates=args.listen_slates,
+                           read_slates_on_camera=args.read_slates_on_camera,
+                           slate_reader=args.slate_reader)
     except (ValueError, RuntimeError) as e:
         print(f"\nError: {e}", file=sys.stderr)
         return 2
@@ -72,12 +89,13 @@ def main(argv: list[str] | None = None) -> int:
 
     output = args.output or args.video_dir.expanduser().resolve().parent
     if args.dry_run:
-        run_dir, ops = plan(analysis, output)
+        run_dir, ops = plan(analysis, output, label=args.label, audio_format=args.audio_format)
         print(f"\nDry run: would create {run_dir} with {len(ops)} file copies.")
         return 0
     try:
         run_dir = organize(analysis, output, progress=_progress, premiere_xml=not args.no_xml,
-                           mute_camera_audio=args.mute_camera_audio)
+                           mute_camera_audio=args.mute_camera_audio,
+                           label=args.label, audio_format=args.audio_format)
     except (ValueError, OSError) as e:
         print(f"\nError: {e}", file=sys.stderr)
         return 1

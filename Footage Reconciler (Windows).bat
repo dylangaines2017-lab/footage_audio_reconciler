@@ -26,7 +26,7 @@ if not defined PY goto :no_python
 :have_python
 
 rem One-time setup, redone automatically if missing or broken (e.g. the folder was moved).
-".venv\Scripts\python.exe" -c "import numpy" >nul 2>nul
+".venv\Scripts\python.exe" -c "import sys, numpy, ctranslate2, tokenizers, huggingface_hub; v = sys.version_info; v < (3, 11) or __import__('winrt.windows.media.ocr'); v >= (3, 15) or __import__('rapidocr')" >nul 2>nul
 if not errorlevel 1 goto :start
 echo.
 echo Setting up for first use. This needs an internet connection and takes about a minute...

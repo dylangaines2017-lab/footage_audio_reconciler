@@ -30,7 +30,10 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: python -m pip install -e ".[dev]"
-      - run: python -m pytest -v
+      - name: Which slate-on-camera readers work here
+        run: python -c "from footage_reconciler import slate_video as s; [print(r) for r in s.describe()]"
+      # -rs lists why tests were skipped (e.g. a slate reader that can't run on this machine)
+      - run: python -m pytest -v -rs
 
   windows-launcher:
     name: Windows double-click launcher
