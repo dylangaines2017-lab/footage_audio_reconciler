@@ -188,11 +188,32 @@ The page has three numbered sections. You work down from top to bottom.
 
    (You can also type or paste a folder path into the boxes instead.)
 
-3. Click **Analyze**.
+3. **Listen for spoken slates** (ticked by default): if your crew calls out the slate at the
+   start of each take ("scene 12, take 3", "12 apple take 2", "T5-2, mark"), the app listens for
+   it and uses it to label the clip. See "Scene and take labels" below.
+4. Click **Analyze**.
 
 The app now listens to every file. A progress bar shows what it's doing: **Reading audio**,
-**Comparing**, and **Fine-tuning**. On a typical shoot of around 50 clips this takes under a
-minute. Large shoots or slow drives take longer. **Nothing is copied yet.**
+**Comparing**, **Fine-tuning** and **Listening for slates**. On a typical shoot of around 50 clips
+this takes 1–3 minutes. Large shoots or slow drives take longer. **Nothing is copied yet.**
+
+#### Scene and take labels
+
+With **Listen for spoken slates** ticked, the app transcribes the first seconds of each take
+(speech recognition, like dictation on your phone) and looks for a slate being called out. This
+runs entirely on your computer and nothing is uploaded. **The first time**, it downloads a speech
+model of about 470 MB, so you need an internet connection then.
+
+Speech recognition isn't perfect. It can mishear a letter, or miss a slate that was mumbled or
+called far from the microphone. On one real shoot it found a slate for 25 of 42 clips; most of the
+rest had no slate called at all. So **every clip has Scene and Take boxes in the review table**:
+- **Check and correct them** before copying. Under each box is what the app heard, e.g.
+  *heard: "scene 13, take 7"*.
+- **Fill in** any that are blank.
+- **Clear the Scene box** to keep a clip's own name.
+
+If the sound recordist typed the scene and take into the recorder, those are used instead of
+anything heard.
 
 #### Advanced options (you usually don't need these)
 
@@ -246,14 +267,10 @@ click **Analyze** again.
    different one. An external drive with plenty of space is a good choice.
 2. **Name clip folders by:**
    - **Clip name** (the default): folders are named after the video clip, e.g. `A7s30360`.
-   - **Scene & take from the sound recorder:** folders, and the sequences in Premiere, are named
-     like `Sc12 Tk3 - A7s30360`. This uses the scene and take the sound recordist typed into
-     the recorder, which most professional recorders (Sound Devices, Zoom, Tascam) save inside each
-     sound file. It only works if a scene was actually entered on the recorder. Many recorders
-     otherwise use the date and time as the scene name, and the app ignores that. After you click
-     **Analyze**, a note under this option tells you how many clips have a scene and take. Clips
-     without one keep their clip name. In the review table, the scene and take appear under each
-     clip's name.
+   - **Scene & take:** folders, and the sequences in Premiere, are named like
+     `Sc12 Tk3 - A7s30360`, using the Scene and Take boxes in the review table (see "Scene and take
+     labels" above). This option is picked automatically when any clip has a scene. A note under
+     it tells you how many clips have one. Clips without one keep their clip name.
 3. **Recorder audio:** how the sound files are written into each clip folder.
    - **Original** (the default): copied exactly as recorded.
    - **Mono:** one mono file per microphone. Stereo files are split into two files ending `_L`
@@ -452,9 +469,10 @@ That left 7 unmatched clips:
 - **Set the camera's date and time correctly.** The app doesn't need the clock to be *right*, only
   steady, since it works out the difference itself. But a correct clock makes clips easier to find
   when you're syncing by hand.
-- **Enter the scene and take on the sound recorder** if you want folders and Premiere
-  sequences named by scene and take. The app reads them from the sound files; it doesn't read
-  slates on camera.
+- **Call the slate out loud, close to the sound recorder's microphone,** at the start of every
+  take: "Scene 12 apple, take 3, mark." Clear, consistent wording gives the best labels. Even
+  better, also type the scene and take into the recorder if it supports that. The app reads the
+  sound, not the writing on a clapperboard.
 - **Keep each recorder take's files together.** Don't rename or separate them (e.g. `_Tr1`,
   `_Tr2`, `_TrLR`). The app recognises them as one take from their shared name.
 

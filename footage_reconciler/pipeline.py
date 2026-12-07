@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Callable
 
 from .media import AUDIO_EXTS, VIDEO_EXTS, MediaFile, probe, require_ffmpeg, scan_folder
+from .slate import Slate
 from .clock import ClockModel, fit as fit_clock, place as place_by_clock
 from .sync import (SyncResult, coarse_sync, extract_features_and_level, is_dual_mono,
                    refine_sync)
@@ -66,6 +67,11 @@ class Analysis:
     reasons: dict[Path, str] = field(default_factory=dict)            # why a file has no match
     threshold: float = DEFAULT_THRESHOLD
     clock: ClockModel | None = None
+    # Spoken slates heard at the start of each clip (when listening was turned on)
+    slates: dict[Path, "Slate"] = field(default_factory=dict)
+    slate_note: str | None = None     # why listening was skipped, if it was
+    # Scene/take typed in by the user before copying; None clears a label
+    overrides: dict[Path, tuple[str, str | None] | None] = field(default_factory=dict)
 
     @property
     def matched_audio(self) -> set[Path]:
@@ -81,11 +87,20 @@ class Analysis:
         return [a for a in self.audios if a.path not in used]
 
     def scene_take(self, video: Path) -> tuple[str, str | None] | None:
-        """Scene and take of the recording matched to a clip, if set on the recorder."""
+        """A clip's scene and take: as edited by the user, else as entered on the sound
+        recorder, else as heard spoken on the slate."""
+        return self._scene_take(video)[0]
+
+    def _scene_take(self, video: Path) -> tuple[tuple[str, str | None] | None, str | None]:
+        if video in self.overrides:
+            return self.overrides[video], "edited"
         for m in self.matches.get(video, []):
             if m.audio.scene:
-                return m.audio.scene, m.audio.take
-        return None
+                return (m.audio.scene, m.audio.take), "recorder"
+        sl = self.slates.get(video)
+        if sl and sl.scene:
+            return (sl.scene, sl.take), "spoken"
+        return None, None
 
     def to_dict(self) -> dict:
         def rel(mf: MediaFile, root: Path) -> str:
@@ -99,12 +114,16 @@ class Analysis:
             "audio_dir": str(self.audio_dir),
             "threshold": self.threshold,
             "clock": self.clock.describe() if self.clock else None,
+            "slates_listened": bool(self.slates),
+            "slate_note": self.slate_note,
             "groups": [
                 {
                     "video": rel(v, self.video_dir),
                     "duration": round(v.duration, 3),
                     "scene": (self.scene_take(v.path) or (None, None))[0],
                     "take": (self.scene_take(v.path) or (None, None))[1],
+                    "scene_source": self._scene_take(v.path)[1],
+                    "heard": self.slates[v.path].heard if v.path in self.slates else None,
                     "audio": [
                         {
                             "file": rel(m.audio, self.audio_dir),
@@ -144,7 +163,7 @@ def _check_dirs(video_dir: Path, audio_dir: Path) -> None:
 
 def analyze(video_dir: Path, audio_dir: Path, *, threshold: float = DEFAULT_THRESHOLD,
             best_only: bool = False, recursive: bool = True, workers: int | None = None,
-            clock_fallback: bool = True,
+            clock_fallback: bool = True, listen_slates: bool = False,
             progress: ProgressFn = _noop) -> Analysis:
     require_ffmpeg()
     video_dir, audio_dir = Path(video_dir).expanduser(), Path(audio_dir).expanduser()
@@ -278,6 +297,9 @@ def analyze(video_dir: Path, audio_dir: Path, *, threshold: float = DEFAULT_THRE
         for mf, dual in zip(stereo, pool.map(lambda mf: is_dual_mono(mf.path), stereo)):
             mf.dual_mono = dual
 
+    if listen_slates and analysis.matches:
+        _listen_for_slates(analysis, progress)
+
     for a in analysis.unmatched_audios:
         reasons.setdefault(a.path, "did not match any video")
     for mf in files:  # free memory
@@ -327,3 +349,31 @@ def _clock_fallback(analysis: Analysis, takes: dict[tuple[Path, str], list[Media
             matches.append(m)
         analysis.matches[v.path] = matches
         del analysis.reasons[v.path]
+
+
+def _listen_for_slates(analysis: Analysis, progress: ProgressFn) -> None:
+    """Transcribe the start of each matched clip's recording and look for a spoken slate."""
+    from . import slate
+
+    problem = slate.available()
+    if problem:
+        analysis.slate_note = f"Didn't listen for slates: {problem}."
+        return
+    progress("slate", 0, 1, "Loading speech recognition…")
+    try:
+        listener = slate.Listener(on_download=lambda: progress(
+            "slate", 0, 1, f"Downloading the speech model (one time, about {slate.MODEL_SIZE_MB} MB)…"))
+    except Exception as e:  # noqa: BLE001 - e.g. offline on first use
+        analysis.slate_note = f"Didn't listen for slates: couldn't load the speech model ({e})."
+        return
+    clips = [v for v in analysis.videos if analysis.matches.get(v.path)]
+    for i, v in enumerate(clips):
+        progress("slate", i, len(clips), f"Listening for slates: {v.name}")
+        audible = [m for m in analysis.matches[v.path] if not m.silent] or analysis.matches[v.path]
+        # the loudest file of the take is usually the clearest
+        m = max(audible, key=lambda m: m.audio.level_db if m.audio.level_db is not None else -200)
+        try:
+            analysis.slates[v.path] = slate.listen(listener, m.audio.path, m.result.offset)
+        except Exception as e:  # noqa: BLE001 - one bad file shouldn't stop the rest
+            analysis.slates[v.path] = Slate(None, None, f"(couldn't listen: {e})")
+    progress("slate", len(clips), len(clips), "Listening for slates done")

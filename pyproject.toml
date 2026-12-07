@@ -7,7 +7,13 @@ name = "footage-reconciler"
 version = "0.1.0"
 description = "Pair video clips with their external audio using waveform sync, and group them into folders."
 requires-python = ">=3.10"
-dependencies = ["numpy>=1.24"]
+dependencies = [
+    "numpy>=1.24",
+    # spoken-slate listening (Whisper speech recognition, run locally)
+    "ctranslate2>=4.0",
+    "tokenizers>=0.15",
+    "huggingface_hub>=0.20",
+]
 
 [project.optional-dependencies]
 dev = ["pytest"]

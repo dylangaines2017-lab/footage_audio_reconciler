@@ -152,6 +152,30 @@ matched file that has one. When the label is `scene-take`, that names the folder
 sequence. Scene/take are always written to the reports and to each clipitem's `<logginginfo>`
 (`scene`, `shottake`), which Premiere shows as Scene and Shot.
 
+**Spoken slates** ([`slate.py`](footage_reconciler/slate.py), `--listen-slates`, or ticked in the
+UI) run after matching:
+1. **Audio:** for each matched clip, take the loudest non-silent file of its take, and decode
+   30 s of it to 16 kHz mono. The window starts 18 s before the camera started (the sync offset).
+2. **Transcription:** Whisper `small.en` (`Systran/faster-whisper-small.en`, int8), run
+   directly through CTranslate2. The `faster-whisper` package isn't used: its `av` dependency
+   doesn't build on Python 3.15. The log-mel features are a numpy port that matches
+   faster-whisper's `FeatureExtractor` exactly. A prompt ("Camera speeding, sound speeding.
+   Scene 12A, take 3. Mark.") steers the model towards slate wording. Decoding is greedy, at
+   about 1.5–2 s per clip on Apple silicon. The model is cached by `huggingface_hub`, and
+   nothing else is sent anywhere.
+3. **Parsing:**
+   - number words become digits, and phonetic letters after a number become letters
+     ("21 apple" → 21A);
+   - recognised forms: `scene X take N`, `take N scene X`, `X take N` (X must contain a digit),
+     `X-N`, and `X N mark`. The earliest match wins.
+   - letters-only scenes need the word "scene", so "I take…" isn't read as a slate.
+
+On a real 42-clip shoot, 25 clips were labelled; most of the rest had no slate called.
+
+**Precedence:** user edits in the review table (`Analysis.overrides`; an empty scene clears the
+label), then recorder metadata, then the spoken slate. Without ctranslate2, tokenizers or
+huggingface_hub, the step is skipped and `slate_note` says why.
+
 Reading slates from the picture (OCR of a clapperboard) is not implemented. Handwritten and
 moving slates are unreliable to read, and it would need a large OCR dependency.
 

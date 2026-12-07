@@ -62,6 +62,10 @@
   .choices select { font: inherit; padding: 4px 6px; }
   .choices .hint { color: var(--muted, #777); font-size: 13px; }
   .scene { display: block; font-size: 12px; color: var(--muted, #777); }
+  .slate { display: flex; gap: 6px; align-items: center; margin-top: 4px; font-size: 12px; }
+  .slate input { width: 56px; font: inherit; padding: 2px 4px; }
+  .slate input.take { width: 36px; }
+  .heard { display: block; font-size: 12px; color: var(--muted, #777); font-style: italic; margin-top: 2px; }
   .tracker { margin-top: 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 8px; }
   .tracker-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
   .tracker-head b { font-size: 15px; }
@@ -106,6 +110,10 @@
         <label><input id="bestOnly" type="checkbox"> Only the best-matching recording (take) per clip</label>
       </div>
     </details>
+    <div class="opts-inline">
+      <label title="Transcribes the first seconds of each take on this computer (nothing is uploaded). The first time, a 470 MB speech model is downloaded.">
+        <input id="listenSlates" type="checkbox" checked> Listen for spoken slates (&ldquo;scene 12, take 3&rdquo;) to label clips</label>
+    </div>
     <button id="analyzeBtn" class="primary">Analyze</button>
   </section>
 
@@ -225,7 +233,8 @@ function showProgress(title) {
 }
 
 const stageLabel = {scan: 'Scanning', fingerprint: 'Reading audio', match: 'Comparing',
-                    refine: 'Fine-tuning', copy: 'Copying', xml: 'Writing XML', done: 'Done'};
+                    refine: 'Fine-tuning', slate: 'Listening for slates', copy: 'Copying',
+                    xml: 'Writing XML', done: 'Done'};
 
 function poll(onDone, onTick, onError) {
   clearInterval(polling);
@@ -255,7 +264,8 @@ $('analyzeBtn').onclick = async () => {
     $('resultsPanel').classList.add('hidden'); $('outputPanel').classList.add('hidden'); $('tracker').classList.add('hidden'); $('doneBox').innerHTML = '';
     await api('/api/analyze', {video_dir: $('video').value, audio_dir: $('audio').value,
       threshold: parseFloat($('threshold').value) || threshold,
-      recursive: $('recursive').checked, best_only: $('bestOnly').checked});
+      recursive: $('recursive').checked, best_only: $('bestOnly').checked,
+      listen_slates: $('listenSlates').checked});
     poll(s => { $('progressPanel').classList.add('hidden'); render(s.result); });
   } catch (e) { setBusy(false); $('progressMsg').className = 'msg err'; $('progressMsg').textContent = e.message; }
 };
@@ -276,8 +286,11 @@ function render(r) {
     `<div><b>${r.unmatched_video.length}</b><span>unmatched video</span></div>` +
     `<div><b>${r.unmatched_audio.length}</b><span>unmatched audio</span></div>`;
   $('matchTable').querySelector('tbody').innerHTML = r.groups.length ? r.groups.map(g => g.audio.map((a, i) =>
-    `<tr>${i === 0 ? `<td class="file" rowspan="${g.audio.length}">${esc(g.video)}${g.scene
-        ? `<span class="scene">Scene ${esc(g.scene)}${g.take ? ` · Take ${esc(g.take)}` : ''}</span>` : ''}</td>` : ''}
+    `<tr>${i === 0 ? `<td class="file" rowspan="${g.audio.length}">${esc(g.video)}
+        <span class="slate" data-video="${esc(g.video)}">Scene <input class="sc" value="${esc(g.scene || '')}" placeholder="–">
+          Take <input class="take tk" value="${esc(g.take || '')}" placeholder="–"></span>
+        ${g.heard ? `<span class="heard" title="What the speech recognition heard at the start of the take">heard: “${esc(g.heard)}”</span>`
+          : g.scene_source === 'recorder' ? '<span class="heard">from the sound recorder</span>' : ''}</td>` : ''}
      <td class="file">${esc(a.file)}</td><td class="num">${fmtOffset(a.offset)}</td>
      <td class="num">${a.method === 'clock' && !a.linked_to
         ? `<span class="pill mid" title="The camera mic was silent, so this was placed using the camera's clock. Accurate to about ±${a.uncertainty} s: check sync by eye.">clock ±${a.uncertainty}s</span>`
@@ -289,10 +302,13 @@ function render(r) {
     `<tr><td><div class="file">${esc(u.file)}</div><div class="reason">${esc(u.reason)}</div></td></tr>`).join('')
     : '<tr><td class="reason">None</td></tr>';
   const nScene = r.groups.filter(g => g.scene).length;
-  $('labelHint').textContent = !r.groups.length ? '' : nScene === r.groups.length
+  $('labelHint').textContent = !r.groups.length ? '' : (nScene === r.groups.length
     ? `All ${nScene} matched clips have a scene and take.`
     : nScene ? `${nScene} of ${r.groups.length} clips have a scene and take; the others keep their clip name.`
-    : 'No scene or take was entered on the sound recorder for these files, so clips keep their clip name.';
+    : 'No scene or take was found for these clips, so they keep their clip name.')
+    + (nScene ? ' Check and edit them in the table above before copying.' : '')
+    + (r.slate_note ? ' ' + r.slate_note : '');
+  if (nScene) $('labelBy').value = 'scene-take';
   const nClock = r.groups.filter(g => g.audio.some(a => a.method === 'clock')).length;
   $('clockNote').innerHTML = nClock ? `<b>${nClock} clip${nClock > 1 ? 's' : ''}</b> had a silent camera mic, so ` +
     `${nClock > 1 ? 'they were' : 'it was'} placed using the camera's clock instead of sound ` +
@@ -375,7 +391,9 @@ $('organizeBtn').onclick = async () => {
     setBusy(true); resetTracker(withXml);
     await api('/api/organize', {output_dir: $('output').value,
       premiere_xml: withXml, mute_camera_audio: $('muteCam').checked,
-      label: $('labelBy').value, audio_format: $('audioFormat').value});
+      label: $('labelBy').value, audio_format: $('audioFormat').value,
+      scene_take: Object.fromEntries([...document.querySelectorAll('.slate')].map(el =>
+        [el.dataset.video, {scene: el.querySelector('.sc').value.trim(), take: el.querySelector('.tk').value.trim()}]))});
   } catch (e) {
     setBusy(false); $('tracker').classList.add('failed');
     $('trTitle').textContent = 'Could not start'; $('trCurrent').innerHTML = `<span class="err">${esc(e.message)}</span>`;
